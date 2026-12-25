@@ -350,6 +350,12 @@ ln -s /opt/padelmatch/deploy/nginx/padel.kameziro.com.br.conf /etc/nginx/sites-e
 nginx -t && systemctl reload nginx
 ```
 
+### Proteção contra força bruta
+
+- **Por conta (Keycloak):** depois de 10 senhas erradas a conta fica bloqueada por 1 minuto; se os erros continuam, bloqueia de novo, por até 15 minutos. Quem já está logado continua. Durante o bloqueio, a senha certa também recebe `Usuário ou senha inválidos`: o Keycloak não revela que a conta está bloqueada.
+- **Realm que já existe:** o `--import-realm` só vale na primeira subida, então o serviço `keycloak-config` aplica essas opções a cada deploy (`keycloak/apply-realm-settings.sh`). Mudou um valor, mude também nos JSON do realm. Confira com `docker compose -f docker-compose.prod.yml logs keycloak-config`.
+- **Por IP (Nginx):** `login`, `register` e `email-available` aceitam 30 chamadas por minuto, com folga de 20; acima disso, `429`. O painel do clube chama a API a partir da própria VPS e fica fora desse limite. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+
 ### CI/CD
 
 `.github/workflows/ci.yml` roda `mvn verify` em todo push e PR. Em push na `main`, se os testes passam, o job `deploy` entra na VPS como o usuário `deploy` (sem root, no grupo `docker`, dono de `/opt/padelmatch`) com a chave do secret `DEPLOY_SSH_KEY`. Em `~deploy/.ssh/authorized_keys` essa chave tem `command="/opt/padelmatch/deploy/deploy.sh",restrict`: só consegue rodar o script, que avança o checkout para `origin/main` e refaz a stack. Mudanças em `deploy/nginx/` precisam de reload manual do Nginx, como root.

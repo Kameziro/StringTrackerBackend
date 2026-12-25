@@ -71,6 +71,20 @@ services:
       postgres:
         condition: service_healthy
 
+  # Roda e sai a cada deploy: leva ao realm já importado as configurações que mudaram depois da primeira subida.
+  keycloak-config:
+    image: quay.io/keycloak/keycloak:26.0
+    entrypoint: ["/bin/bash", "/apply-realm-settings.sh"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8180
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+      KC_CLI_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+    volumes:
+      - ./keycloak/apply-realm-settings.sh:/apply-realm-settings.sh:ro
+    depends_on:
+      keycloak:
+        condition: service_started
+
   api:
     build: .
     restart: unless-stopped
