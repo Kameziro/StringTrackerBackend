@@ -43,7 +43,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_AVATARS: ${MINIO_BUCKET_AVATARS}
+      MINIO_BUCKET_AVATARS: ${MINIO_BUCKET_AVATARS:?defina MINIO_BUCKET_AVATARS no .env}
     depends_on:
       minio:
         condition: service_healthy
