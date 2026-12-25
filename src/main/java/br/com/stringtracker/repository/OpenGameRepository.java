@@ -5,6 +5,7 @@ import br.com.stringtracker.model.OpenGameStatus;
 import br.com.stringtracker.model.User;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.LockModeType;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -19,6 +20,12 @@ public class OpenGameRepository implements PanacheRepository<OpenGame> {
 
     public Optional<OpenGame> findActiveById(Long id) {
         return find("active = true and id = ?1", id).firstResultOptional();
+    }
+
+    /** Trava o jogo até o fim da transação: quem entra, sai ou confirma decide sobre as vagas um por vez. */
+    public Optional<OpenGame> findActiveByIdForUpdate(Long id) {
+        return find("active = true and id = ?1", id)
+                .withLock(LockModeType.PESSIMISTIC_WRITE).firstResultOptional();
     }
 
     /**
