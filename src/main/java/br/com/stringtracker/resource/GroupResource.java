@@ -6,7 +6,7 @@ import br.com.stringtracker.dto.GroupResponse;
 import br.com.stringtracker.dto.UpdateGroupMemberRoleRequest;
 import br.com.stringtracker.service.CurrentUserService;
 import br.com.stringtracker.service.GroupService;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import io.quarkus.security.Authenticated;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
@@ -77,7 +77,7 @@ public class GroupResource {
         return groupService.uploadImage(
                 currentUserService.requireCurrentUser(),
                 id,
-                MinioObjectStorage.GroupImageKind.AVATAR,
+                ObjectStorage.GroupImageKind.AVATAR,
                 file
         );
     }
@@ -92,7 +92,7 @@ public class GroupResource {
         return groupService.uploadImage(
                 currentUserService.requireCurrentUser(),
                 id,
-                MinioObjectStorage.GroupImageKind.BANNER,
+                ObjectStorage.GroupImageKind.BANNER,
                 file
         );
     }

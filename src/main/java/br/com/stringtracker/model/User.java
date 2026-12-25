@@ -46,7 +46,7 @@ public class User extends BaseEntity {
     @Column(name = "available_today_at")
     private Instant availableTodayAt;
 
-    /** URL pública da foto no MinIO (bucket de avatars). */
+    /** Caminho da foto na API: /api/media/users/{id}/avatar.ext?v=... */
     @Column(name = "avatar_url", length = 512)
     private String avatarUrl;
 

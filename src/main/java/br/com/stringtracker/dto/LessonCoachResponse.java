@@ -3,7 +3,7 @@ package br.com.stringtracker.dto;
 import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.ClubPaymentStatus;
 import br.com.stringtracker.model.Coach;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.util.List;
 
@@ -29,7 +29,7 @@ public record LessonCoachResponse(
             List<LessonSlotOption> slots
     ) {
 
-        public static ClubEntry from(ClubCoach link, List<LessonSlotOption> slots, MinioObjectStorage storage) {
+        public static ClubEntry from(ClubCoach link, List<LessonSlotOption> slots, ObjectStorage storage) {
             var club = link.getClub();
             return new ClubEntry(club.getId(), club.getName(), club.getAddress(),
                     storage.toClientMediaUrl(club.getLogoUrl()), club.getPaymentStatus() == ClubPaymentStatus.CONNECTED,
@@ -37,7 +37,7 @@ public record LessonCoachResponse(
         }
     }
 
-    public static LessonCoachResponse from(Coach coach, List<ClubEntry> clubs, MinioObjectStorage storage) {
+    public static LessonCoachResponse from(Coach coach, List<ClubEntry> clubs, ObjectStorage storage) {
         return new LessonCoachResponse(coach.getId(), coach.getUser().getName(),
                 storage.toClientMediaUrl(coach.getUser().getAvatarUrl()), coach.getBio(), clubs);
     }

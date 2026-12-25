@@ -117,6 +117,22 @@ public class BookingRepository implements PanacheRepository<Booking> {
                 .getResultList();
     }
 
+    /** As reservas dos ids dados, em qualquer estado, com horário, clube e aluno, na ordem de criação. */
+    public List<Booking> listByIds(Collection<Long> bookingIds) {
+        if (bookingIds.isEmpty()) {
+            return List.of();
+        }
+        return getEntityManager().createQuery("""
+                        select b from Booking b
+                        join fetch b.lessonSlot s join fetch s.clubCoach cc join fetch cc.club
+                        left join fetch b.studentUser
+                        where b.id in :ids
+                        order by b.id
+                        """, Booking.class)
+                .setParameter("ids", bookingIds)
+                .getResultList();
+    }
+
     /** Ids das reservas ativas (seguradas ou confirmadas) dos horários dados, na ordem em que foram criadas. */
     public List<Long> listActiveIdsOfSlots(Collection<Long> slotIds) {
         if (slotIds.isEmpty()) {

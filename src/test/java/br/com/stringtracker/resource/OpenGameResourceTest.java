@@ -1,6 +1,7 @@
 package br.com.stringtracker.resource;
 
 import br.com.stringtracker.dto.UpdateProfileRequest;
+import br.com.stringtracker.service.ClockProducer;
 import br.com.stringtracker.service.ExpoPushService;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,12 +13,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -78,5 +82,39 @@ class OpenGameResourceTest {
                 .body("clubName", equalTo("Maranhão"))
                 .body("groupId", equalTo(groupId.intValue()))
                 .body("groupName", equalTo("Amigos Maranhão"));
+    }
+
+    @Test
+    @TestSecurity(user = "kc-match-started")
+    @JwtSecurity(claims = {
+            @Claim(key = "sub", value = "kc-match-started"),
+            @Claim(key = "email", value = "started@example.com"),
+            @Claim(key = "name", value = "Atrasado")
+    })
+    void openList_hidesGamesThatAlreadyStarted() {
+        Instant start = Instant.parse("2026-10-07T21:00:00Z");
+        QuarkusMock.installMockForType(Clock.fixed(start.minus(2, ChronoUnit.HOURS), ClockProducer.ZONE), Clock.class);
+        given()
+                .contentType(ContentType.JSON)
+                .body(new UpdateProfileRequest("Atrasado", 7, 5565L, false))
+                .when().put("/api/me/profile")
+                .then().statusCode(200);
+        int id = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"place":"Inner Pad","startsAt":"%s","endsAt":"%s","category":7,"capacity":4}
+                        """.formatted(start, start.plus(2, ChronoUnit.HOURS)))
+                .when().post("/api/games")
+                .then().statusCode(201)
+                .extract().jsonPath().getInt("id");
+
+        given().when().get("/api/games")
+                .then().statusCode(200)
+                .body("id", hasItem(id));
+
+        QuarkusMock.installMockForType(Clock.fixed(start, ClockProducer.ZONE), Clock.class);
+        given().when().get("/api/games")
+                .then().statusCode(200)
+                .body("id", not(hasItem(id)));
     }
 }

@@ -13,8 +13,10 @@ import br.com.stringtracker.repository.DayBlockRepository;
 import br.com.stringtracker.repository.LessonSlotRepository;
 import br.com.stringtracker.repository.PaymentRepository;
 import br.com.stringtracker.service.ClockProducer;
+import br.com.stringtracker.service.PaymentProviderException;
 import br.com.stringtracker.service.payment.PaymentGateway;
 import br.com.stringtracker.service.payment.PaymentGateway.ClubCredentials;
+import br.com.stringtracker.service.payment.PaymentGateway.ProviderPayment;
 import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusMock;
@@ -32,6 +34,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -43,6 +48,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -321,6 +330,64 @@ class DayBlockResourceTest {
         verify(gateway, times(2)).refund(any(), anyString(), anyString());
         assertEquals(PaymentStatus.EXPIRED, inTx(v -> paymentRepository.findByBookingId(heldId).orElseThrow()
                 .getStatus()));
+    }
+
+    @Test
+    @TestSecurity(user = COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = COACH)})
+    void moneyIsOnlyReturnedAfterEveryCancellationIsSaved() {
+        List<BookingStatus> seenDuringRefund = new ArrayList<>();
+        doAnswer(call -> {
+            seenDuringRefund.add(bookingStatus(clubABookingId));
+            seenDuringRefund.add(bookingStatus(clubBBookingId));
+            return null;
+        }).when(gateway).refund(any(), anyString(), anyString());
+
+        given().contentType(ContentType.JSON).body(body(DAY, true))
+                .when().post("/api/coach/me/day-blocks").then().statusCode(200);
+
+        assertEquals(Collections.nCopies(4, BookingStatus.CANCELLED), seenDuringRefund);
+    }
+
+    @Test
+    @TestSecurity(user = COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = COACH)})
+    void aRefundThatBreaks_staysPendingWithoutUndoingTheBlockNorTheOtherRefunds() {
+        doThrow(new IllegalArgumentException("token não decifra")).when(gateway)
+                .refund(any(), eq(clubAOrderId), anyString());
+
+        given().contentType(ContentType.JSON).body(body(DAY, true))
+                .when().post("/api/coach/me/day-blocks")
+                .then().statusCode(200)
+                .body("affected.find { it.bookingId == " + clubABookingId + " }.refundStatus", equalTo("PENDING"))
+                .body("affected.find { it.bookingId == " + clubBBookingId + " }.refundStatus", equalTo("DONE"));
+
+        assertEquals(BookingStatus.CANCELLED, bookingStatus(clubABookingId));
+        assertEquals(LessonSlotStatus.BLOCKED, slotStatus(clubASlotId));
+        assertEquals(NOW.plus(Duration.ofMinutes(15)),
+                inTx(v -> paymentRepository.findByBookingId(clubABookingId).orElseThrow().getNextRefundAt()));
+    }
+
+    @Test
+    @TestSecurity(user = COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = COACH)})
+    void heldBookingAlreadyPaid_whoseWebhookNeverArrived_isRefunded() {
+        String orderId = "ORD-" + UUID.randomUUID();
+        long heldId = QuarkusTransaction.requiringNew().call(() -> {
+            Booking held = fixtures.pixBooking(lessonSlotRepository.findById(clubAFreeSlotId), fixtures.user(OTHER_STUDENT),
+                    BookingStatus.HELD, PaymentStatus.PENDING, orderId);
+            return held.getId();
+        });
+        doThrow(new PaymentProviderException("recusou", null)).when(gateway).cancel(any(), eq(orderId), anyString());
+        doReturn(new ProviderPayment(orderId, PaymentStatus.APPROVED)).when(gateway).getOrder(CREDENTIALS, orderId);
+
+        given().contentType(ContentType.JSON).body(body(DAY, true))
+                .when().post("/api/coach/me/day-blocks")
+                .then().statusCode(200)
+                .body("affected.find { it.bookingId == " + heldId + " }.status", equalTo("CANCELLED"))
+                .body("affected.find { it.bookingId == " + heldId + " }.refundStatus", equalTo("DONE"));
+
+        verify(gateway).refund(CREDENTIALS, orderId, "refund-" + heldId);
     }
 
     @Test

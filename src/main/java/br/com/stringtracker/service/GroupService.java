@@ -34,7 +34,7 @@ public class GroupService {
     GroupMemberRepository groupMemberRepository;
 
     @Inject
-    MinioObjectStorage minioObjectStorage;
+    ObjectStorage objectStorage;
 
     public List<GroupResponse> listAll(User user) {
         return playerGroupRepository.listAllOrdered().stream()
@@ -60,7 +60,7 @@ public class GroupService {
                 me != null,
                 me != null ? me.getRole() : null,
                 members,
-                minioObjectStorage
+                objectStorage
         );
     }
 
@@ -133,7 +133,7 @@ public class GroupService {
     public GroupDetailResponse uploadImage(
             User user,
             Long groupId,
-            MinioObjectStorage.GroupImageKind kind,
+            ObjectStorage.GroupImageKind kind,
             FileUpload file
     ) {
         if (file == null || file.size() <= 0) {
@@ -146,20 +146,20 @@ public class GroupService {
                     "Só administradores ou moderadores podem alterar a imagem do grupo");
         }
 
-        String previousUrl = kind == MinioObjectStorage.GroupImageKind.AVATAR
+        String previousUrl = kind == ObjectStorage.GroupImageKind.AVATAR
                 ? group.getAvatarUrl()
                 : group.getBannerUrl();
-        String previousKey = minioObjectStorage.extractObjectKey(previousUrl);
+        String previousKey = objectStorage.extractObjectKey(previousUrl);
 
         try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            String url = minioObjectStorage.uploadGroupImage(
+            String url = objectStorage.uploadGroupImage(
                     group.getId(),
                     kind,
                     in,
                     file.size(),
                     file.contentType()
             );
-            if (kind == MinioObjectStorage.GroupImageKind.AVATAR) {
+            if (kind == ObjectStorage.GroupImageKind.AVATAR) {
                 group.setAvatarUrl(url);
             } else {
                 group.setBannerUrl(url);
@@ -168,13 +168,13 @@ public class GroupService {
             throw new BadRequestException("Não foi possível ler a imagem enviada");
         }
 
-        String newKey = minioObjectStorage.extractObjectKey(
-                kind == MinioObjectStorage.GroupImageKind.AVATAR
+        String newKey = objectStorage.extractObjectKey(
+                kind == ObjectStorage.GroupImageKind.AVATAR
                         ? group.getAvatarUrl()
                         : group.getBannerUrl()
         );
         if (previousKey != null && newKey != null && !previousKey.equals(newKey)) {
-            minioObjectStorage.deleteObjectIfPresent(previousUrl);
+            objectStorage.deleteObjectIfPresent(previousUrl);
         }
 
         return getDetail(user, groupId);
@@ -226,7 +226,7 @@ public class GroupService {
                 group,
                 groupMemberRepository.countByGroup(group),
                 groupMemberRepository.isMember(group, user),
-                minioObjectStorage
+                objectStorage
         );
     }
 }

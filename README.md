@@ -23,7 +23,7 @@ Decisões de produto: [`.specs/STATE.md`](.specs/STATE.md).
 | HTTP | RESTEasy Reactive + Jackson |
 | Persistência | Hibernate ORM Panache, PostgreSQL 16, Flyway |
 | Auth | Keycloak 26 (`quarkus-oidc`) + BFF password grant |
-| Storage | MinIO (S3-compatível) para avatars/banners, imagens do fork comunitário `pgsty/minio` |
+| Storage | S3: Cloudflare R2 em produção, S3Mock em desenvolvimento |
 | Push | Expo Push API (`https://exp.host`) |
 | Testes | JUnit 5, REST Assured, H2 em memória, `quarkus-test-security-jwt` |
 
@@ -39,7 +39,7 @@ App Expo ──► POST /api/auth/login|register|refresh
            JWT Bearer ──► /api/me, /api/games, /api/groups, …
                 │
                 ├── PostgreSQL (perfil, grupos, jogos)
-                ├── MinIO (imagens) ── proxy GET /api/media/{key}
+                ├── R2 / S3 (imagens) ── proxy GET /api/media/{key}
                 └── Expo Push API
 ```
 
@@ -70,8 +70,8 @@ cp .env.example .env
 # Ajuste senhas. O secret do client stringtracker-api no .env
 # deve bater com keycloak/realm-stringtracker.json (dev: stringtracker-api-secret).
 
-# Postgres + MinIO (bucket padelmatch-avatars)
-docker compose up -d postgres minio minio-init
+# Postgres + S3Mock (fotos, bucket padelmatch-avatars)
+docker compose up -d
 
 # Stack completa (inclui Keycloak na 8180, realm importado):
 docker compose --profile full up -d
@@ -81,12 +81,9 @@ docker compose --profile full up -d
 |---------|-----|
 | API | `http://localhost:8080` |
 | Keycloak | `http://localhost:8180` (admin: `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`) |
-| MinIO S3 API | `http://localhost:9000` |
-| MinIO Console | `http://localhost:9001` |
+| S3Mock (fotos) | `http://localhost:9090` |
 
-Credenciais MinIO: `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` no `.env`.
-
-Quarkus carrega `.env` automaticamente no `quarkus:dev`. O Compose usa o mesmo arquivo para Postgres, MinIO e Keycloak.
+Quarkus carrega `.env` automaticamente no `quarkus:dev`. O Compose usa o mesmo arquivo para Postgres e Keycloak.
 
 ### Rodar a API
 
@@ -129,12 +126,12 @@ Definidas em [`.env.example`](.env.example):
 | `AUTH_KEYCLOAK_CLIENT_ID` | Client público do BFF (`stringtracker-expo`, password grant) |
 | `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD` | Admin do container + cadastro via Admin API |
 | `KEYCLOAK_ADMIN_BASE_URL` | Base do Admin API (`http://localhost:8180`) |
-| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | Credenciais MinIO |
-| `MINIO_BUCKET_AVATARS` | Bucket (`padelmatch-avatars`) |
-| `MINIO_ENDPOINT` | Endpoint S3 visto pela API (`http://localhost:9000`) |
-| `MINIO_REGION` | Região S3 (`us-east-1`) |
+| `S3_ENDPOINT` | Endpoint S3 das fotos (padrão: S3Mock em `http://localhost:9090`) |
+| `S3_BUCKET` | Bucket (padrão `padelmatch-avatars`) |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Token do R2 (dispensável em dev) |
+| `S3_REGION` | Região (padrão `auto`, a do R2) |
 
-`MINIO_PUBLIC_BASE_URL` não é mais usado: imagens saem pelo proxy `GET /api/media/...` no mesmo host da API (necessário no iPhone físico, onde o app não consegue autenticar o Image).
+O app nunca acessa o bucket: as imagens saem pelo proxy `GET /api/media/...`, no mesmo host da API (necessário no iPhone físico, onde o app não consegue autenticar o Image).
 
 ## Autenticação
 
@@ -290,11 +287,14 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
 
 ### Mídia (público)
 
-`GET /api/media/{objectKey}` faz proxy do MinIO. Aceita:
+`GET /api/media/{objectKey}` lê a foto do armazenamento S3 e devolve. Aceita:
 
 - `users/{id}/avatar.{jpg\|jpeg\|png\|webp}`
 - `groups/{id}/avatar.*` e `groups/{id}/banner.*`
+- `clubs/{id}/logo.*` e `clubs/{id}/photos/{uuid}.*`
 - legado: `avatars/users/...`
+
+`404` se a foto não existe; `503` se o armazenamento não respondeu.
 
 Cache: `Cache-Control: public, max-age=3600`.
 
@@ -337,43 +337,87 @@ Perfil `%test`: Postgres temporário via Quarkus Dev Services (precisa de Docker
 
 ## Deploy (VPS)
 
-`docker-compose.prod.yml` sobe tudo em containers e publica só a API, em `127.0.0.1:8080`; Postgres, MinIO e Keycloak ficam na rede interna. O Nginx do host termina o HTTPS de `padel.kameziro.com.br` e encaminha para a API (`deploy/nginx/`). O realm de produção (`realm-stringtracker.prod.json`) não tem usuários de teste e lê o secret da API do `.env`.
+`docker-compose.prod.yml` sobe tudo em containers e publica só a API, em `127.0.0.1:8080`; Postgres e Keycloak ficam na rede interna, e as fotos, no Cloudflare R2. O Nginx do host termina o HTTPS de `padel.kameziro.com.br` e encaminha para a API (`deploy/nginx/`). O realm de produção (`realm-stringtracker.prod.json`) não tem usuários de teste e lê o secret da API do `.env`.
 
 Na VPS (Ubuntu com Docker, Nginx e certbot), com o DNS apontando para ela:
 
 ```bash
 git clone https://github.com/Kameziro/StringTrackerBackend.git /opt/padelmatch && cd /opt/padelmatch
-cp .env.prod.example .env   # preencha os secrets: openssl rand -hex 24
+cp .env.prod.example .env   # preencha os secrets (openssl rand -hex 24) e o R2 (abaixo)
 docker compose -f docker-compose.prod.yml up -d --build
 certbot certonly --nginx -d padel.kameziro.com.br
 ln -s /opt/padelmatch/deploy/nginx/padel.kameziro.com.br.conf /etc/nginx/sites-enabled/padel
 nginx -t && systemctl reload nginx
 ```
 
+### Usuário do banco
+
+Em produção a API acessa o Postgres como `stringtracker_api`, que só lê e grava linhas do banco da aplicação: não cria, altera nem apaga tabelas e não conecta no banco do Keycloak. O dono do banco (`POSTGRES_USER`) fica com as migrações e o Keycloak. A cada deploy, nesta ordem (`deploy/deploy.sh`):
+
+1. `api-migrate` aplica as migrações como dono do banco e sai. Se falhar, o deploy para e a API no ar continua. Isso vale pelo `deploy.sh`; um `up -d` direto remove a API antiga antes de esperar a migração.
+2. `db-api-role` (`deploy/db/api-role.sh`) cria o usuário, atualiza a senha com a do `.env` e libera as tabelas novas.
+3. `api` sobe sem rodar migrações e sem a senha do dono.
+
+**VPS que já existe:** antes do deploy, acrescente `API_DB_PASSWORD` ao `/opt/padelmatch/.env` (`openssl rand -hex 24`). Sem ela o deploy para antes de trocar qualquer container. O primeiro deploy com esta mudança ainda roda o `deploy.sh` antigo, que faz só o `up`: acompanhe-o. Para trocar a senha, mude o `.env` e refaça o deploy.
+
+Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao subir.
+
+### Proteção contra força bruta
+
+- **Por conta (Keycloak):** depois de 10 senhas erradas a conta fica bloqueada por 1 minuto; se os erros continuam, bloqueia de novo, por até 15 minutos. Quem já está logado continua. Durante o bloqueio, a senha certa também recebe `Usuário ou senha inválidos`: o Keycloak não revela que a conta está bloqueada.
+- **Realm que já existe:** o `--import-realm` só vale na primeira subida, então o serviço `keycloak-config` aplica essas opções a cada deploy (`keycloak/apply-realm-settings.sh`). Mudou um valor, mude também nos JSON do realm. Confira com `docker compose -f docker-compose.prod.yml logs keycloak-config`.
+- **Por IP (Nginx):** `login`, `register` e `email-available` aceitam 30 chamadas por minuto, com folga de 20; acima disso, `429`. O painel do clube chama a API a partir da própria VPS e fica fora desse limite. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+
 ### CI/CD
 
 `.github/workflows/ci.yml` roda `mvn verify` em todo push e PR. Em push na `main`, se os testes passam, o job `deploy` entra na VPS como o usuário `deploy` (sem root, no grupo `docker`, dono de `/opt/padelmatch`) com a chave do secret `DEPLOY_SSH_KEY`. Em `~deploy/.ssh/authorized_keys` essa chave tem `command="/opt/padelmatch/deploy/deploy.sh",restrict`: só consegue rodar o script, que avança o checkout para `origin/main` e refaz a stack. Mudanças em `deploy/nginx/` precisam de reload manual do Nginx, como root.
 
-### MinIO: imagens e migração
+### Fotos no Cloudflare R2
 
-A MinIO Inc. parou de publicar imagens da edição comunitária em outubro de 2025 e arquivou o `minio/minio`; as tags `minio/minio` e `minio/mc` não baixam mais. Os dois compose usam o fork comunitário [pgsty/minio](https://github.com/pgsty/minio) (`pgsty/minio` e `pgsty/mc` no Docker Hub, AGPLv3, amd64/arm64), que segue recebendo correções de segurança. É substituto direto: mesmas variáveis (`MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`), mesmo `server /data`, mesmo formato em disco e console web de volta. Para atualizar, troque a tag `RELEASE.*` nos dois arquivos ([tags](https://hub.docker.com/r/pgsty/minio/tags), [tags do mc](https://hub.docker.com/r/pgsty/mc/tags)).
+Em produção as fotos ficam num bucket **privado** do R2. A API lê e grava com um token que só acessa esse bucket e serve as imagens em `/api/media/...`; nada precisa ser público no Cloudflare.
 
-A troca de imagem reaproveita o volume `padelmatch_minio` sem copiar objetos: a nova versão lê os dados gravados pela `RELEASE.2025-04-22`. A atualização pode reescrever metadados internos (`.minio.sys`), então faça backup na VPS antes do merge na `main` (o CI faz o deploy sozinho):
+Cada ambiente tem o seu bucket e o seu token. As fotos são gravadas pelo id (`users/1/avatar.png`), então dois bancos no mesmo bucket trocariam as fotos um do outro.
+
+| Ambiente | Bucket | Onde ficam as chaves |
+|----------|--------|----------------------|
+| Desenvolvimento | nenhum (S3Mock) ou `padelmatch-dev` | `.env` local |
+| Homologação, quando existir | `padelmatch-homolog` | `.env` do servidor de homologação |
+| Produção | `padelmatch-avatars` | `/opt/padelmatch/.env` na VPS, e em nenhum outro lugar |
+
+**Criar o bucket e o token de produção** (painel do Cloudflare → R2; para os outros ambientes, repita com o nome do bucket deles):
+
+1. Ative o R2 na conta. O Cloudflare pede um meio de pagamento, mesmo dentro da cota grátis.
+2. **Create bucket**: nome `padelmatch-avatars`. Não ligue o acesso público.
+3. **Overview → Account Details → API Tokens → Manage → Create Account API token**: permissão **Object Read & Write**, só para esse bucket.
+4. Copie para o `/opt/padelmatch/.env` da VPS (o Secret só aparece uma vez):
 
 ```bash
-cd /opt/padelmatch
-docker compose -f docker-compose.prod.yml stop minio
-docker run --rm -v padelmatch_minio:/data:ro -v /root:/backup alpine tar czf /backup/minio-$(date +%F).tgz -C /data .
-docker compose -f docker-compose.prod.yml start minio
+S3_ENDPOINT=https://<id da conta>.r2.cloudflarestorage.com   # sem o nome do bucket no fim
+S3_BUCKET=padelmatch-avatars
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
 ```
 
-Depois do deploy, confira que os objetos antigos continuam lá e que um avatar existente abre em `/api/media/...`:
+Sem essas variáveis o deploy para antes de trocar qualquer container.
+
+**Sair do MinIO na VPS** (uma vez só). Deixe as `MINIO_*` no `.env` até o fim. Com a branch já no GitHub e antes do merge na `main`:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec minio sh -c 'mc alias set l http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc ls -r l/padelmatch-avatars'
+cd /opt/padelmatch && git fetch origin
+git show origin/<branch>:deploy/copy-photos-to-r2.yml > /tmp/copy-photos.yml
+docker compose --env-file .env -f /tmp/copy-photos.yml run --rm copy
 ```
 
-Para voltar atrás: `stop minio`, restaure o backup (`docker run --rm -v padelmatch_minio:/data -v /root:/backup alpine sh -c 'find /data -mindepth 1 -delete && tar xzf /backup/minio-<data>.tgz -C /data'`) e reverta o commit das imagens. As imagens antigas só existem no cache local da VPS.
+Precisa terminar com `Pronto: N fotos do MinIO, todas no R2.` Depois:
+
+1. Faça o merge. O deploy sobe a API lendo do R2; o container do MinIO continua rodando, já sem uso.
+2. Repita a cópia, para levar as fotos enviadas entre a primeira cópia e o deploy. Ela não passa por cima de foto mais nova no R2.
+3. Abra fotos antigas e envie uma nova pelo app.
+4. Com tudo certo, pare o MinIO: `docker rm -f padelmatch-minio-1 padelmatch-minio-init-1`. O volume `padelmatch_minio` continua como backup; apague-o só quando não precisar mais voltar atrás.
+
+Para voltar atrás, reverta o commit: a versão anterior lê o volume `padelmatch_minio`. Fotos enviadas depois da troca existem só no R2.
+
+Em desenvolvimento, o `docker-compose.yml` usa o [S3Mock](https://github.com/adobe/S3Mock) no lugar do R2. Ele não confere credenciais: não use em produção.
 
 O console do Keycloak não é exposto. Para usá-lo, publique `127.0.0.1:8180:8180` no serviço `keycloak` e abra um túnel: `ssh -L 8180:localhost:8180 root@<vps>`.
 
@@ -381,8 +425,10 @@ O console do Keycloak não é exposto. Para usá-lo, publique `127.0.0.1:8180:81
 
 ```
 .
-├── docker-compose.yml          # postgres, minio, minio-init, keycloak (profile full)
+├── docker-compose.yml          # postgres, s3 (S3Mock), keycloak (profile full)
 ├── docker-compose.prod.yml     # produção: + api em 127.0.0.1:8080, sem portas internas expostas
+├── deploy/copy-photos-to-r2.yml # cópia única das fotos do MinIO antigo para o R2
+├── deploy/db/                  # usuário restrito da API no Postgres
 ├── deploy/nginx/               # site do Nginx do host (HTTPS + proxy para a API)
 ├── Dockerfile                  # imagem da API (JVM)
 ├── keycloak/realm-stringtracker.json
@@ -406,7 +452,7 @@ O console do Keycloak não é exposto. Para usá-lo, publique `127.0.0.1:8180:81
 
 - **401 no login com Keycloak no ar** — confira `OIDC_*` e `AUTH_KEYCLOAK_CLIENT_ID=stringtracker-expo`. O client da API precisa do secret igual ao do realm.
 - **502 no login/cadastro** — Keycloak ainda não subiu ou realm não importou. Espere o health do Postgres e o log `Keycloak ... started`.
-- **Imagem não abre no celular** — use a URL de `/api/media/...` (mesmo host da API). Não aponte o app direto para a porta 9000 do MinIO.
-- **`pull access denied` para `minio/minio` ou `minio/mc`** — essas imagens não existem mais. Use as `pgsty/*` dos compose atuais (veja [MinIO: imagens e migração](#minio-imagens-e-migração)).
-- **MinIO no Docker, API no host** — `MINIO_ENDPOINT=http://localhost:9000`. Se a API também rodar em container na mesma rede, use `http://minio:9000`.
+- **Imagem não abre no celular** — use a URL de `/api/media/...` (mesmo host da API). Não aponte o app direto para o S3.
+- **Foto responde 503** — a API não conseguiu falar com o S3; o motivo está no log (`Falha ao ler do armazenamento`). Em produção, confira as `S3_*`: o `S3_ENDPOINT` não leva o nome do bucket no fim. Em dev, `docker compose up -d s3`.
+- **API também em container em dev** — use `S3_ENDPOINT=http://s3:9090`, na mesma rede do compose.
 - **`Complete seu perfil com a categoria`** — `GET /api/players` e `POST /api/games` exigem categoria e cidade no perfil.

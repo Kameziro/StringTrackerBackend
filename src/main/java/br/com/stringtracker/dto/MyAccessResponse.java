@@ -1,7 +1,7 @@
 package br.com.stringtracker.dto;
 
 import br.com.stringtracker.model.Club;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.util.List;
 
@@ -13,7 +13,7 @@ public record MyAccessResponse(boolean platformAdmin, List<AdminClub> adminClubs
 
     public record AdminClub(long id, String name, String logoUrl) {
 
-        public static AdminClub from(Club club, MinioObjectStorage storage) {
+        public static AdminClub from(Club club, ObjectStorage storage) {
             return new AdminClub(club.getId(), club.getName(), storage.toClientMediaUrl(club.getLogoUrl()));
         }
     }

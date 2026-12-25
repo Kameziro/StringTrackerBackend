@@ -18,12 +18,14 @@ import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.CoachRepository;
 import br.com.stringtracker.repository.InviteRepository;
 import io.quarkus.mailer.Mail;
-import io.quarkus.mailer.Mailer;
+import io.quarkus.mailer.reactive.ReactiveMailer;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.NotFoundException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -40,12 +42,14 @@ import java.util.Optional;
  * Convites de admin e de professor por e-mail. O token tem 32 bytes aleatórios (Base64 URL-safe)
  * e só o hash SHA-256 fica no banco. Reemitir um convite para o mesmo clube, e-mail e tipo
  * invalida o anterior. Quem aceita não precisa ter o e-mail convidado; o aceite registra {@code accepted_by}.
+ * O e-mail sai depois do commit e pode falhar: o convite continua valendo e quem convidou recebe o link para enviar.
  */
 @ApplicationScoped
 public class InviteService {
 
     private static final Duration VALIDITY = Duration.ofDays(7);
     private static final int TOKEN_BYTES = 32;
+    private static final Logger LOG = Logger.getLogger(InviteService.class);
 
     @Inject
     InviteRepository inviteRepository;
@@ -69,7 +73,11 @@ public class InviteService {
     AuthService authService;
 
     @Inject
-    Mailer mailer;
+    ReactiveMailer mailer;
+
+    /** Espera máxima pelo servidor de e-mail: sem ela, uma porta bloqueada seguraria a resposta a quem convidou. */
+    @ConfigProperty(name = "invite.email-timeout")
+    Duration emailTimeout;
 
     @ConfigProperty(name = "invite.club-admin-url-template")
     String clubAdminUrlTemplate;
@@ -79,12 +87,10 @@ public class InviteService {
 
     private final SecureRandom random = new SecureRandom();
 
-    @Transactional
     public InviteResponse inviteClubAdmin(long clubId, String email) {
         return issue(clubId, email, InviteKind.CLUB_ADMIN, clubAdminUrlTemplate);
     }
 
-    @Transactional
     public InviteResponse inviteCoach(long clubId, String email) {
         return issue(clubId, email, InviteKind.COACH, coachUrlTemplate);
     }
@@ -133,6 +139,27 @@ public class InviteService {
     }
 
     private InviteResponse issue(long clubId, String rawEmail, InviteKind kind, String urlTemplate) {
+        Issued issued = QuarkusTransaction.requiringNew().call(() -> store(clubId, rawEmail, kind, urlTemplate));
+        return new InviteResponse(issued.email(), kind, issued.expiresAt(), issued.link(), sendEmail(issued, kind));
+    }
+
+    private record Issued(long inviteId, String email, String clubName, Instant expiresAt, String link) {
+    }
+
+    /** Devolve se o servidor de e-mail aceitou a mensagem. */
+    private boolean sendEmail(Issued issued, InviteKind kind) {
+        try {
+            mailer.send(Mail.withText(issued.email(), subject(kind, issued.clubName()),
+                    body(kind, issued.clubName(), issued.link()))).await().atMost(emailTimeout);
+            return true;
+        } catch (RuntimeException e) {
+            // Sem o link nem o endereço no log: o link dá acesso ao clube.
+            LOG.warnf("E-mail do convite %d não foi enviado: %s", issued.inviteId(), e);
+            return false;
+        }
+    }
+
+    private Issued store(long clubId, String rawEmail, InviteKind kind, String urlTemplate) {
         Club club = clubRepository.findActiveById(clubId)
                 .orElseThrow(() -> new NotFoundException("Clube não encontrado"));
         String email = rawEmail.trim().toLowerCase(Locale.ROOT);
@@ -142,12 +169,10 @@ public class InviteService {
         random.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         Instant expiresAt = Instant.now().plus(VALIDITY);
-        inviteRepository.persist(Invite.create(
-                hash(token), email, kind, club, currentUserService.requireCurrentUser(), expiresAt));
-
-        String link = urlTemplate.replace("{token}", token);
-        mailer.send(Mail.withText(email, subject(kind, club), body(kind, club, link)));
-        return new InviteResponse(email, kind, expiresAt, link);
+        Invite invite = Invite.create(
+                hash(token), email, kind, club, currentUserService.requireCurrentUser(), expiresAt);
+        inviteRepository.persist(invite);
+        return new Issued(invite.getId(), email, club.getName(), expiresAt, urlTemplate.replace("{token}", token));
     }
 
     private void linkAdmin(Club club, User user) {
@@ -182,16 +207,16 @@ public class InviteService {
         return invite;
     }
 
-    private static String subject(InviteKind kind, Club club) {
+    private static String subject(InviteKind kind, String clubName) {
         return switch (kind) {
-            case CLUB_ADMIN -> "Convite para administrar o " + club.getName() + " no Bandeja Clube";
-            case COACH -> "Convite para dar aulas no " + club.getName();
+            case CLUB_ADMIN -> "Convite para administrar o " + clubName + " no Bandeja Clube";
+            case COACH -> "Convite para dar aulas no " + clubName;
         };
     }
 
-    private static String body(InviteKind kind, Club club, String link) {
+    private static String body(InviteKind kind, String clubName, String link) {
         String role = kind == InviteKind.CLUB_ADMIN ? "administrador do" : "professor no";
-        return "Você foi convidado para ser " + role + " " + club.getName() + ".\n\n"
+        return "Você foi convidado para ser " + role + " " + clubName + ".\n\n"
                 + "Aceite o convite em: " + link + "\n\n"
                 + "O convite vale por 7 dias.";
     }

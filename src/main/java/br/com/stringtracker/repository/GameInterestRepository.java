@@ -21,8 +21,10 @@ public class GameInterestRepository implements PanacheRepository<GameInterest> {
         return list("active = true and game = ?1", game);
     }
 
+    /** Quem ocupa vaga além do organizador: interessados e já confirmados. */
     public long countInterested(OpenGame game) {
-        return count("active = true and game = ?1 and status = ?2", game, GameInterestStatus.INTERESTED);
+        return count("active = true and game = ?1 and status in (?2, ?3)", game,
+                GameInterestStatus.INTERESTED, GameInterestStatus.CONFIRMED);
     }
 
     public List<GameInterest> findInterestedOrdered(OpenGame game) {

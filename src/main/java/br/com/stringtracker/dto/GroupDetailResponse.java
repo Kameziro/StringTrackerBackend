@@ -4,7 +4,7 @@ import br.com.stringtracker.model.GroupMember;
 import br.com.stringtracker.model.GroupRole;
 import br.com.stringtracker.model.PlayerGroup;
 import br.com.stringtracker.model.User;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -55,7 +55,7 @@ public class GroupDetailResponse {
             boolean joined,
             GroupRole myRole,
             List<GroupMember> members,
-            MinioObjectStorage storage
+            ObjectStorage storage
     ) {
         List<MemberResponse> memberResponses = members.stream()
                 .map(MemberResponse::from)

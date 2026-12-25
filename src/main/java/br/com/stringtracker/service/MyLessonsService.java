@@ -29,7 +29,7 @@ public class MyLessonsService {
     BookingRepository bookingRepository;
 
     @Inject
-    MinioObjectStorage storage;
+    ObjectStorage storage;
 
     @Inject
     Clock clock;

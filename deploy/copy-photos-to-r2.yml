@@ -1,0 +1,41 @@
+# Copia as fotos do MinIO da VPS para o Cloudflare R2 e confere o resultado. Não apaga nada na origem.
+# Pode repetir: só leva o que falta e não passa por cima de foto mais nova no R2.
+# cd /opt/padelmatch && docker compose --env-file .env -f deploy/copy-photos-to-r2.yml run --rm copy
+name: padelmatch-photos
+
+services:
+  copy:
+    image: rclone/rclone:1.76.1
+    environment:
+      RCLONE_CONFIG_OLD_TYPE: s3
+      RCLONE_CONFIG_OLD_PROVIDER: Minio
+      RCLONE_CONFIG_OLD_ENDPOINT: ${MINIO_URL:-http://minio:9000}
+      RCLONE_CONFIG_OLD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?defina MINIO_ROOT_USER no .env}
+      RCLONE_CONFIG_OLD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?defina MINIO_ROOT_PASSWORD no .env}
+      RCLONE_CONFIG_NEW_TYPE: s3
+      RCLONE_CONFIG_NEW_PROVIDER: ${S3_PROVIDER:-Cloudflare}
+      RCLONE_CONFIG_NEW_REGION: auto
+      RCLONE_CONFIG_NEW_ENDPOINT: ${S3_ENDPOINT:?defina S3_ENDPOINT no .env}
+      RCLONE_CONFIG_NEW_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?defina S3_ACCESS_KEY_ID no .env}
+      RCLONE_CONFIG_NEW_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?defina S3_SECRET_ACCESS_KEY no .env}
+      # O token só tem acesso aos objetos, não pode criar nem listar buckets.
+      RCLONE_CONFIG_NEW_NO_CHECK_BUCKET: "true"
+      OLD: old:${MINIO_BUCKET_AVATARS:-padelmatch-avatars}
+      NEW: new:${S3_BUCKET:?defina S3_BUCKET no .env}
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        rclone copy --update --metadata "$$OLD" "$$NEW" -v
+        # O rclone já compara o conteúdo de cada foto que envia; aqui só se confere que nenhuma ficou para trás.
+        rclone lsf -R --files-only "$$OLD" > /tmp/old
+        rclone lsf -R --files-only "$$NEW" > /tmp/new
+        sort -o /tmp/old /tmp/old
+        sort -o /tmp/new /tmp/new
+        comm -23 /tmp/old /tmp/new > /tmp/missing
+        if [ -s /tmp/missing ]; then echo "FALTAM no R2:"; cat /tmp/missing; exit 1; fi
+        echo "Pronto: $$(wc -l < /tmp/old) fotos do MinIO, todas no R2."
+
+networks:
+  default:
+    name: ${MINIO_NETWORK:-padelmatch_default}
+    external: true

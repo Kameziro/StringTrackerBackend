@@ -22,7 +22,7 @@ public class MyAccessService {
     ClubCoachRepository clubCoachRepository;
 
     @Inject
-    MinioObjectStorage storage;
+    ObjectStorage storage;
 
     @Transactional
     public MyAccessResponse get() {

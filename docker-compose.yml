@@ -19,48 +19,20 @@ services:
       timeout: 5s
       retries: 10
 
-  minio:
-    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
-    container_name: stringtracker-minio
+  # Fotos em desenvolvimento, no lugar do Cloudflare R2. Só para dev e testes: não confere credenciais.
+  s3:
+    image: adobe/s3mock:5.2.3
+    container_name: stringtracker-s3
+    user: "0"
     restart: unless-stopped
-    env_file:
-      - .env
-    command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ${S3_BUCKET:-padelmatch-avatars}
+      COM_ADOBE_TESTING_S3MOCK_STORE_ROOT: /fotos
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9090:9090"
     volumes:
-      - stringtracker_minio:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-
-  # Cria o bucket de fotos de perfil na primeira subida
-  minio-init:
-    image: pgsty/mc:RELEASE.2026-09-16T00-00-00Z
-    container_name: stringtracker-minio-init
-    env_file:
-      - .env
-    depends_on:
-      minio:
-        condition: service_started
-    entrypoint: >
-      /bin/sh -c "
-      set -e;
-      echo 'Aguardando MinIO…';
-      until mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\"; do
-        sleep 1;
-      done;
-      mc mb --ignore-existing local/$$MINIO_BUCKET_AVATARS;
-      mc anonymous set download local/$$MINIO_BUCKET_AVATARS;
-      echo \"Bucket $$MINIO_BUCKET_AVATARS pronto.\";
-      "
+      - stringtracker_s3:/fotos
 
   keycloak:
     profiles: ["full"]
@@ -83,4 +55,4 @@ services:
 
 volumes:
   stringtracker_pg:
-  stringtracker_minio:
+  stringtracker_s3:

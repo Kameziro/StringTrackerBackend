@@ -4,7 +4,7 @@ import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.ClubPaymentStatus;
 import br.com.stringtracker.model.ClubPhoto;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.util.List;
 
@@ -32,7 +32,7 @@ public record LessonClubResponse(
             List<LessonSlotOption> nextSlots
     ) {
 
-        public static CoachEntry from(ClubCoach link, List<LessonSlotOption> nextSlots, MinioObjectStorage storage) {
+        public static CoachEntry from(ClubCoach link, List<LessonSlotOption> nextSlots, ObjectStorage storage) {
             var coach = link.getCoach();
             return new CoachEntry(coach.getId(), coach.getUser().getName(),
                     storage.toClientMediaUrl(coach.getUser().getAvatarUrl()), coach.getBio(),
@@ -41,7 +41,7 @@ public record LessonClubResponse(
     }
 
     public static LessonClubResponse from(Club club, List<ClubPhoto> photos, List<CoachEntry> coaches,
-                                          MinioObjectStorage storage) {
+                                          ObjectStorage storage) {
         return new LessonClubResponse(club.getId(), club.getName(), club.getAddress(), club.getWhatsapp(),
                 storage.toClientMediaUrl(club.getLogoUrl()),
                 photos.stream().map(photo -> ClubPhotoResponse.from(photo, storage)).toList(),

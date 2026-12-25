@@ -169,7 +169,7 @@ class SoftDeletedRowsTest {
                 open, deleted, groupGame, withdrawnInterest, activeInterest);
         softDelete(deleted, withdrawnMembership, withdrawnInterest);
 
-        List<Long> visible = ids(openGameRepository.findOpenVisibleTo(withdrawn, 6, CITY_ID));
+        List<Long> visible = ids(openGameRepository.findOpenVisibleTo(withdrawn, 6, CITY_ID, Instant.now()));
         assertTrue(visible.contains(open.getId()));
         assertFalse(visible.contains(deleted.getId()));
         assertFalse(visible.contains(groupGame.getId()));

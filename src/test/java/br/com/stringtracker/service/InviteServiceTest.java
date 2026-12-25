@@ -109,6 +109,7 @@ class InviteServiceTest {
         List<Mail> sent = mailbox.getMailsSentTo(email);
         assertEquals(1, sent.size());
         assertTrue(sent.get(0).getText().contains(response.link()));
+        assertTrue(response.emailSent());
     }
 
     @Test

@@ -13,9 +13,11 @@ import br.com.stringtracker.repository.LessonSlotRepository;
 import br.com.stringtracker.repository.PaymentRepository;
 import br.com.stringtracker.service.BusinessRuleException;
 import br.com.stringtracker.service.ClockProducer;
+import br.com.stringtracker.service.PaymentProviderException;
 import br.com.stringtracker.service.PaymentProviderUnavailableException;
 import br.com.stringtracker.service.payment.PaymentGateway;
 import br.com.stringtracker.service.payment.PaymentGateway.ClubCredentials;
+import br.com.stringtracker.service.payment.PaymentGateway.ProviderPayment;
 import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusMock;
@@ -32,9 +34,11 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -127,6 +131,40 @@ class HoldExpiryJobTest {
             check(seed.bookingId(), b -> assertEquals(BookingStatus.EXPIRED, b.getStatus()),
                     p -> assertEquals(PaymentStatus.EXPIRED, p.getStatus()));
         }
+    }
+
+    @Test
+    void pixAlreadyPaid_whoseWebhookNeverArrived_confirmsTheLessonInsteadOfExpiringIt() {
+        Seed seed = heldBooking(BookingStatus.HELD, NOW.minus(Duration.ofSeconds(1)));
+        doThrow(new PaymentProviderException("recusou", null)).when(gateway).cancel(any(), eq(seed.orderId()), anyString());
+        doReturn(new ProviderPayment(seed.orderId(), PaymentStatus.APPROVED)).when(gateway)
+                .getOrder(CREDENTIALS, seed.orderId());
+
+        job.expireDue();
+
+        verify(gateway, never()).refund(any(), eq(seed.orderId()), anyString());
+        check(seed.bookingId(), b -> assertEquals(BookingStatus.CONFIRMED, b.getStatus()), p -> {
+            assertEquals(PaymentStatus.APPROVED, p.getStatus());
+            assertNull(p.getNextCheckAt());
+        });
+    }
+
+    @Test
+    void pixTheProviderAlreadyExpired_needsNoFurtherCheck_butAnUnansweredCancellationDoes() {
+        Seed known = heldBooking(BookingStatus.HELD, NOW.minus(Duration.ofSeconds(1)));
+        doThrow(new PaymentProviderException("recusou", null)).when(gateway).cancel(any(), eq(known.orderId()), anyString());
+        doReturn(new ProviderPayment(known.orderId(), PaymentStatus.EXPIRED)).when(gateway)
+                .getOrder(CREDENTIALS, known.orderId());
+        Seed unknown = heldBooking(BookingStatus.HELD, NOW.minus(Duration.ofSeconds(1)));
+        doThrow(new PaymentProviderUnavailableException("fora do ar", null))
+                .when(gateway).cancel(any(), eq(unknown.orderId()), anyString());
+
+        job.expireDue();
+
+        check(known.bookingId(), b -> assertEquals(BookingStatus.EXPIRED, b.getStatus()),
+                p -> assertNull(p.getNextCheckAt()));
+        check(unknown.bookingId(), b -> assertEquals(BookingStatus.EXPIRED, b.getStatus()),
+                p -> assertEquals(NOW.plus(Duration.ofMinutes(1)), p.getNextCheckAt()));
     }
 
     @Test

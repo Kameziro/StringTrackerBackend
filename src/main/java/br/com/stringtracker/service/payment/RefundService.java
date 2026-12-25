@@ -10,8 +10,6 @@ import br.com.stringtracker.repository.BookingRepository;
 import br.com.stringtracker.repository.PaymentRepository;
 import br.com.stringtracker.service.BusinessRuleException;
 import br.com.stringtracker.service.LessonNotifier;
-import br.com.stringtracker.service.PaymentProviderException;
-import br.com.stringtracker.service.PaymentProviderUnavailableException;
 import br.com.stringtracker.service.payment.PaymentGateway.ClubCredentials;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -28,12 +26,17 @@ import java.time.Instant;
  * com {@code refund_status = PENDING} e o {@code RefundRetryJob} tenta de novo a cada 15 minutos. Passadas
  * 24 horas de tentativas (a inicial mais 96 retentativas) o reembolso vira {@code FAILED}, e o admin do clube pode
  * reiniciar as tentativas ({@link #restart}) ou marcá-lo como resolvido por fora ({@link #resolveManually}).
+ * Num cancelamento o pedido de reembolso ({@link #openRefund}) é gravado junto com ele e o provedor só é chamado depois
+ * do commit ({@link #attemptOpened}): assim nenhum valor é devolvido de uma aula que continua confirmada.
  */
 @ApplicationScoped
 public class RefundService {
 
     public static final Duration RETRY_INTERVAL = Duration.ofMinutes(15);
     public static final int MAX_ATTEMPTS = 1 + (int) (Duration.ofHours(24).dividedBy(RETRY_INTERVAL));
+
+    /** Folga para quem abriu o reembolso fazer a primeira tentativa; se ele não fizer, o job faz. */
+    private static final Duration FIRST_ATTEMPT_GRACE = Duration.ofMinutes(1);
 
     private static final Logger LOG = Logger.getLogger(RefundService.class);
 
@@ -53,11 +56,22 @@ public class RefundService {
     Clock clock;
 
     /**
-     * Reembolsa o valor integral. Não faz nada para reserva paga por fora, sem pagamento aprovado ou cujo
-     * reembolso já foi pedido. Falha do provedor não lança: deixa o reembolso pendente para nova tentativa.
+     * Reembolsa o valor integral na hora, para o pagamento que chegou sem aula a confirmar. Se a transação for desfeita
+     * depois, a próxima leitura do pedido já traz o valor como devolvido. Falha do provedor não lança: deixa o
+     * reembolso pendente para nova tentativa.
      */
     @Transactional
     public void requestRefund(Booking booking) {
+        openRefund(booking);
+        attemptOpened(booking);
+    }
+
+    /**
+     * Registra o reembolso integral como pendente, sem chamar o provedor. Não faz nada para reserva paga por fora, sem
+     * pagamento aprovado ou cujo reembolso já foi pedido. A reserva vem travada.
+     */
+    @Transactional
+    public void openRefund(Booking booking) {
         if (booking.getPaymentMode() != PaymentMode.PIX || booking.getRefundStatus() != RefundStatus.NONE) {
             return;
         }
@@ -65,8 +79,20 @@ public class RefundService {
                 .filter(payment -> payment.getStatus() == PaymentStatus.APPROVED)
                 .ifPresent(payment -> {
                     booking.setRefundAmountCents(payment.getAmountCents());
-                    attempt(booking, payment);
+                    booking.setRefundStatus(RefundStatus.PENDING);
+                    payment.setNextRefundAt(clock.instant().plus(FIRST_ATTEMPT_GRACE));
                 });
+    }
+
+    /** Primeira tentativa de um reembolso recém-aberto; as seguintes são do job. A reserva vem travada. */
+    @Transactional
+    public void attemptOpened(Booking booking) {
+        if (booking.getRefundStatus() != RefundStatus.PENDING) {
+            return;
+        }
+        paymentRepository.findByBookingId(booking.getId())
+                .filter(payment -> payment.getRefundAttempts() == 0)
+                .ifPresent(payment -> attempt(booking, payment));
     }
 
     /** Nova tentativa de um reembolso pendente; ignora o que já foi resolvido por outra via. */
@@ -120,7 +146,8 @@ public class RefundService {
         try {
             ClubCredentials credentials = gateway.refreshIfNeeded(booking.getLessonSlot().getClubCoach().getClub());
             gateway.refund(credentials, payment.getProviderPaymentId(), "refund-" + booking.getId());
-        } catch (PaymentProviderException | PaymentProviderUnavailableException | BusinessRuleException e) {
+        } catch (RuntimeException e) {
+            // Qualquer falha conta como tentativa, também a de configuração (ex.: token do clube que não decifra).
             LOG.warnf("Reembolso da reserva %d falhou (tentativa %d): %s", booking.getId(),
                     payment.getRefundAttempts(), e.getMessage());
             if (payment.getRefundAttempts() >= MAX_ATTEMPTS) {

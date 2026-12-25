@@ -2,7 +2,7 @@ package br.com.stringtracker.dto;
 
 import br.com.stringtracker.model.City;
 import br.com.stringtracker.model.User;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -26,7 +26,7 @@ public class ProfileResponse {
     private Instant availableTodayAt;
     private String avatarUrl;
 
-    public static ProfileResponse from(User user, MinioObjectStorage storage) {
+    public static ProfileResponse from(User user, ObjectStorage storage) {
         City city = user.getCity();
         String avatar = storage != null
                 ? storage.toClientMediaUrl(user.getAvatarUrl())

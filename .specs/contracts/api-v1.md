@@ -7,7 +7,7 @@ Auth: `POST /api/auth/login` (BFF Keycloak) → Bearer JWT em todas as rotas aba
 - `GET /api/me/profile` → `{ id, name, email, category, availableToday, avatarUrl? }`
 - `PUT /api/me/profile` `{ name, category (1–8), availableToday }`
 - `POST /api/me/profile/avatar` multipart `file` (image/jpeg|png|webp, máx. ~5MB) → `avatarUrl` = `/api/media/avatars/users/{id}/avatar.ext?v=…`
-- `GET /api/media/avatars/{objectKey}` — público, proxy do MinIO (mesmo host da API)
+- `GET /api/media/avatars/{objectKey}` — público, proxy do armazenamento S3 (mesmo host da API)
 - `GET|PUT /api/me/availability` slots semanais
 - `POST /api/me/device-token` `{ expoPushToken, platform }`
 

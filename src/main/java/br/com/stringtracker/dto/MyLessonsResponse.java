@@ -7,7 +7,7 @@ import br.com.stringtracker.model.schedule.LessonType;
 import br.com.stringtracker.model.schedule.PaymentMode;
 import br.com.stringtracker.model.schedule.RefundStatus;
 import br.com.stringtracker.service.BookingCancellationService;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.Instant;
@@ -46,7 +46,7 @@ public record MyLessonsResponse(List<Lesson> upcoming, List<Lesson> past) {
             Long refundAmountCents
     ) {
 
-        public static Lesson from(Booking booking, MinioObjectStorage storage) {
+        public static Lesson from(Booking booking, ObjectStorage storage) {
             LessonSlot slot = booking.getLessonSlot();
             var club = slot.getClubCoach().getClub();
             var coachUser = slot.getCoach().getUser();
