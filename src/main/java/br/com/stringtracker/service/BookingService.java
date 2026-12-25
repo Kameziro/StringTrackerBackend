@@ -29,6 +29,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
 
 /**
  * Reserva de aula paga com Pix. A vaga é segurada por 10 minutos pelo relógio da API; o horário é travado
@@ -39,6 +40,13 @@ public class BookingService {
 
     public static final Duration HOLD = Duration.ofMinutes(10);
     public static final Duration BOOKING_CLOSES_BEFORE_START = Duration.ofHours(2);
+
+    /** Espera entre consultas do Pix de uma reserva segurada, e até a primeira conferência depois de liberá-la. */
+    private static final Duration HELD_CHECK_INTERVAL = Duration.ofMinutes(1);
+    /** Espera entre conferências do Pix de uma reserva já encerrada. */
+    private static final Duration CLOSED_CHECK_INTERVAL = Duration.ofMinutes(15);
+    /** Prazo, depois do vencimento do Pix, para o provedor confirmar o estado final dele. */
+    private static final Duration CHECK_LIMIT = Duration.ofDays(7);
 
     private static final Logger LOG = Logger.getLogger(BookingService.class);
     private static final String PROVIDER = "MERCADOPAGO";
@@ -99,6 +107,7 @@ public class BookingService {
         payment.setPixCopiaECola(charge.qrCode());
         payment.setPixQrCodeBase64(charge.qrCodeBase64());
         payment.setPixTicketUrl(charge.ticketUrl());
+        payment.setNextCheckAt(now.plus(HELD_CHECK_INTERVAL));
         paymentRepository.persist(payment);
 
         return BookingResponse.from(booking, BookingResponse.Pix.of(payment));
@@ -110,9 +119,17 @@ public class BookingService {
         expireIfOverdue(bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE));
     }
 
-    /** Quem chama já travou a reserva e leu o estado depois do lock. */
+    /**
+     * O Pix é invalidado antes de a vaga ser liberada: se o provedor recusa porque ele já foi pago (webhook atrasado
+     * ou perdido), a vaga ainda é do aluno e a aula é confirmada. Quem chama já travou a reserva e leu o estado
+     * depois do lock.
+     */
     private void expireIfOverdue(Booking booking) {
-        if (isHoldOverdue(booking)) {
+        if (!isHoldOverdue(booking)) {
+            return;
+        }
+        paymentRepository.findByBookingId(booking.getId()).ifPresent(this::invalidatePix);
+        if (booking.getStatus() == BookingStatus.HELD) {
             releaseHold(booking, BookingStatus.EXPIRED);
         }
     }
@@ -122,34 +139,101 @@ public class BookingService {
     }
 
     /**
-     * Encerra um hold: a reserva vai para {@code finalStatus} (EXPIRED ou CANCELLED), o pagamento vira EXPIRED, a vaga
-     * fica livre para outro aluno e o Pix é cancelado no provedor. Falha no cancelamento não impede o encerramento,
-     * já que o Pix também vence sozinho no provedor e um pagamento tardio é reembolsado pelo webhook.
-     * Quem chama já travou a reserva.
+     * Encerra um hold só no banco: a reserva vai para {@code finalStatus} (EXPIRED ou CANCELLED), o pagamento vira
+     * EXPIRED e a vaga fica livre para outro aluno. O Pix fica marcado para conferência no provedor, que cancela o que
+     * ainda pode ser pago e devolve o que já foi. Quem chama já travou a reserva.
      */
     public void releaseHold(Booking booking, BookingStatus finalStatus) {
         booking.setStatus(finalStatus);
         paymentRepository.findByBookingId(booking.getId()).ifPresent(payment -> {
             if (payment.getStatus() == PaymentStatus.PENDING) {
                 payment.setStatus(PaymentStatus.EXPIRED);
+                payment.setNextCheckAt(clock.instant().plus(HELD_CHECK_INTERVAL));
             }
-            cancelAtProvider(booking, payment);
         });
     }
 
-    private void cancelAtProvider(Booking booking, Payment payment) {
+    /** Invalida já o Pix de um hold encerrado; o que falhar fica para a conciliação. Quem chama já travou a reserva. */
+    public void invalidateReleasedPix(Booking booking) {
+        paymentRepository.findByBookingId(booking.getId())
+                .filter(payment -> payment.getNextCheckAt() != null)
+                .ifPresent(this::invalidatePix);
+    }
+
+    /**
+     * Cancela o Pix no provedor. Se ele recusa, o Pix já não está em aberto: consulta o pedido e aplica o estado real.
+     * Falha do provedor não lança: a conciliação confere o Pix depois.
+     */
+    private void invalidatePix(Payment payment) {
         try {
-            ClubCredentials credentials = gateway.refreshIfNeeded(booking.getLessonSlot().getClubCoach().getClub());
-            gateway.cancel(credentials, payment.getProviderPaymentId(), "cancel-" + booking.getId());
+            cancelAtProvider(payment);
+        } catch (PaymentProviderException refused) {
+            remoteStatus(payment).ifPresent(remote -> applyPaymentStatus(payment, remote));
         } catch (RuntimeException e) {
-            LOG.warnf("Pix da reserva %d não foi cancelado no provedor: %s", booking.getId(), e.getMessage());
+            LOG.warnf("Pix da reserva %d não foi cancelado no provedor: %s", payment.getBooking().getId(),
+                    e.getMessage());
+        }
+    }
+
+    private void cancelAtProvider(Payment payment) {
+        gateway.cancel(credentialsFor(payment), payment.getProviderPaymentId(),
+                "cancel-" + payment.getBooking().getId());
+    }
+
+    /** Estado do pedido no provedor, ou vazio se não deu para consultar agora. */
+    private Optional<PaymentStatus> remoteStatus(Payment payment) {
+        try {
+            return Optional.of(gateway.getOrder(credentialsFor(payment), payment.getProviderPaymentId()).status());
+        } catch (RuntimeException e) {
+            LOG.warnf("Pix da reserva %d não pôde ser consultado no provedor: %s", payment.getBooking().getId(),
+                    e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private ClubCredentials credentialsFor(Payment payment) {
+        return gateway.refreshIfNeeded(payment.getBooking().getLessonSlot().getClubCoach().getClub());
+    }
+
+    /**
+     * Confere no provedor um Pix sem estado final, para não depender só do webhook: pago com a vaga segurada confirma
+     * a aula, pago depois de ela ser liberada é devolvido. O que segue em aberto é conferido de novo mais tarde.
+     */
+    @Transactional
+    public void reconcile(long bookingId) {
+        Booking booking = bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
+        Payment payment = paymentRepository.findByBookingId(bookingId).orElseThrow();
+        if (payment.getNextCheckAt() == null) {
+            return;
+        }
+        Optional<PaymentStatus> remote = remoteStatus(payment);
+        if (remote.isPresent() && remote.get() != PaymentStatus.PENDING) {
+            applyPaymentStatus(payment, remote.get());
+            return;
+        }
+        scheduleNextCheck(payment);
+        if (remote.isPresent() && booking.getStatus() != BookingStatus.HELD) {
+            invalidatePix(payment);
+        }
+    }
+
+    private void scheduleNextCheck(Payment payment) {
+        Instant now = clock.instant();
+        if (payment.getBooking().getStatus() == BookingStatus.HELD) {
+            payment.setNextCheckAt(now.plus(HELD_CHECK_INTERVAL));
+        } else if (now.isBefore(payment.getExpiresAt().plus(CHECK_LIMIT))) {
+            payment.setNextCheckAt(now.plus(CLOSED_CHECK_INTERVAL));
+        } else {
+            payment.setNextCheckAt(null);
+            LOG.errorf("Pix da reserva %d (pedido %s) ficou sem estado final no provedor: confira no Mercado Pago se foi pago",
+                    payment.getBooking().getId(), payment.getProviderPaymentId());
         }
     }
 
     /**
      * A reserva só é visível ao aluno que a fez; para os demais ela não existe. Enquanto está HELD, traz o Pix
      * guardado na criação, sem consultar o provedor. Um hold já vencido é expirado aqui mesmo, pelo caminho do job
-     * (lock, pagamento, cancelamento do Pix): assim o status devolvido é o gravado, e um pagamento que chegue depois
+     * (lock, cancelamento do Pix, pagamento): assim o status devolvido é o gravado, e um pagamento que chegue depois
      * é reembolsado em vez de confirmar uma reserva que o app já mostrou como expirada.
      */
     @Transactional
@@ -174,6 +258,9 @@ public class BookingService {
      * e passa um pagamento carregado depois do lock. Repetir o mesmo estado não muda nada.
      */
     public void applyPaymentStatus(Payment payment, PaymentStatus remote) {
+        if (remote != PaymentStatus.PENDING) {
+            payment.setNextCheckAt(null);
+        }
         switch (remote) {
             case APPROVED -> approve(payment);
             case EXPIRED -> expireUnpaid(payment);

@@ -53,6 +53,18 @@ public class PaymentRepository implements PanacheRepository<Payment> {
                 .getResultStream().findFirst();
     }
 
+    /** Reservas cujo Pix está na hora de ser consultado no provedor, as mais atrasadas primeiro. */
+    public List<Long> listBookingIdsToCheck(Instant now, int limit) {
+        return getEntityManager().createQuery("""
+                        select p.booking.id from Payment p
+                        where p.active = true and p.nextCheckAt is not null and p.nextCheckAt <= :now
+                        order by p.nextCheckAt
+                        """, Long.class)
+                .setParameter("now", now)
+                .setMaxResults(limit)
+                .getResultList();
+    }
+
     /** Ids dos pagamentos com reembolso pendente cuja próxima tentativa já venceu. */
     public List<Long> listIdsWithRefundDue(Instant now) {
         return getEntityManager().createQuery("""

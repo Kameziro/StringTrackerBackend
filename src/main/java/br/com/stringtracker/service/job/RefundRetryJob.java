@@ -10,7 +10,10 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.util.List;
 
-/** Repete a cada 15 minutos os reembolsos pendentes que já venceram a espera (CANC-05). */
+/**
+ * Tenta os reembolsos pendentes cuja hora chegou (CANC-05). Roda a cada minuto para pegar logo os que uma operação em
+ * lote deixou para depois; o intervalo de 15 minutos entre tentativas do mesmo reembolso é do {@code RefundService}.
+ */
 @ApplicationScoped
 public class RefundRetryJob {
 
@@ -25,7 +28,7 @@ public class RefundRetryJob {
     @Inject
     Clock clock;
 
-    @Scheduled(every = "15m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP, identity = "refund-retry")
+    @Scheduled(every = "1m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP, identity = "refund-retry")
     void scheduled() {
         retryDue();
     }

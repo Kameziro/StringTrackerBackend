@@ -49,6 +49,10 @@ public class Payment extends BaseEntity {
     @Column(name = "next_refund_at")
     private Instant nextRefundAt;
 
+    /** Quando consultar de novo o estado do Pix no provedor; nulo se ele já é final (pago, vencido ou devolvido). */
+    @Column(name = "next_check_at")
+    private Instant nextCheckAt;
+
     /** Código Pix copia e cola, guardado para reabrir a tela de pagamento; nulo nas cobranças anteriores à V15. */
     @Column(name = "pix_copia_e_cola", columnDefinition = "text")
     private String pixCopiaECola;

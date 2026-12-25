@@ -12,7 +12,6 @@ import br.com.stringtracker.dto.UpdateCoachPricesRequest;
 import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.Coach;
 import br.com.stringtracker.model.InviteKind;
-import br.com.stringtracker.model.schedule.Booking;
 import br.com.stringtracker.model.schedule.LessonSlot;
 import br.com.stringtracker.model.schedule.LessonSlotStatus;
 import br.com.stringtracker.model.schedule.ScheduleBlock;
@@ -21,6 +20,8 @@ import br.com.stringtracker.repository.ClubCoachRepository;
 import br.com.stringtracker.repository.InviteRepository;
 import br.com.stringtracker.repository.LessonSlotRepository;
 import br.com.stringtracker.repository.ScheduleBlockRepository;
+import br.com.stringtracker.service.BookingCancellationService.StaffCancellation;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.LockModeType;
@@ -111,35 +112,41 @@ public class CoachService {
      * com {@code confirm} cancela-as com reembolso integral, remove os horários futuros e os blocos do clube e inativa o
      * vínculo. O vínculo do professor com outros clubes não é tocado. A linha do professor é travada antes dos horários.
      */
-    @Transactional
     public UnlinkCoachResponse unlink(long clubId, long coachId, boolean confirm) {
+        if (!confirm) {
+            return QuarkusTransaction.requiringNew().call(() -> previewUnlink(requireLinkAsAdmin(clubId, coachId)));
+        }
+        List<StaffCancellation> cancelled = QuarkusTransaction.requiringNew()
+                .call(() -> applyUnlink(requireLinkAsAdmin(clubId, coachId)));
+        // Depois do commit: os reembolsos vão um a um e não desfazem o desvínculo.
+        cancellationService.settleAll(cancelled);
+        return new UnlinkCoachResponse(true, cancellationService.describe(cancelled));
+    }
+
+    private ClubCoach requireLinkAsAdmin(long clubId, long coachId) {
         access.requireClubAdmin(clubId);
-        ClubCoach link = clubCoachRepository.findByClubAndCoach(clubId, coachId)
+        return clubCoachRepository.findByClubAndCoach(clubId, coachId)
                 .filter(ClubCoach::isActive)
                 .orElseThrow(() -> new NotFoundException("Professor não vinculado a este clube"));
-        return confirm ? applyUnlink(link) : previewUnlink(link);
     }
 
     private UnlinkCoachResponse previewUnlink(ClubCoach link) {
         List<LessonSlot> slots = lessonSlotRepository.listUpcomingOfLink(link.getId(), clock.instant(),
                 LockModeType.NONE);
-        return response(false, bookingRepository.listActiveOfSlots(LessonSlot.idsOf(slots)));
+        return new UnlinkCoachResponse(false, bookingRepository.listActiveOfSlots(LessonSlot.idsOf(slots)).stream()
+                .map(AffectedBookingResponse::from).toList());
     }
 
-    private UnlinkCoachResponse applyUnlink(ClubCoach link) {
+    private List<StaffCancellation> applyUnlink(ClubCoach link) {
         lessonSlotRepository.lockCoachSchedule(link.getCoach());
         List<LessonSlot> slots = lessonSlotRepository.listUpcomingOfLink(link.getId(), clock.instant(),
                 LockModeType.PESSIMISTIC_WRITE);
         List<Long> bookingIds = bookingRepository.listActiveIdsOfSlots(LessonSlot.idsOf(slots));
-        List<Booking> cancelled = cancellationService.cancelAllWithFullRefund(bookingIds,
+        List<StaffCancellation> cancelled = cancellationService.cancelAllWithFullRefund(bookingIds,
                 currentUserService.requireCurrentUser());
         slots.forEach(slot -> slot.setStatus(LessonSlotStatus.REMOVED));
         scheduleBlockRepository.listActiveOfLink(link.getId()).forEach(ScheduleBlock::markExcluded);
         link.markExcluded();
-        return response(true, cancelled);
-    }
-
-    private static UnlinkCoachResponse response(boolean applied, List<Booking> bookings) {
-        return new UnlinkCoachResponse(applied, bookings.stream().map(AffectedBookingResponse::from).toList());
+        return cancelled;
     }
 }
