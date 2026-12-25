@@ -6,6 +6,7 @@ import br.com.stringtracker.model.User;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -22,12 +23,12 @@ public class OpenGameRepository implements PanacheRepository<OpenGame> {
 
     /**
      * Jogos abertos visíveis: mesma categoria e cidade (sem grupo),
-     * ou jogos de grupos dos quais faço parte.
+     * ou jogos de grupos dos quais faço parte. Jogo que já começou sai da lista.
      */
-    public List<OpenGame> findOpenVisibleTo(User user, int category, Long cityId) {
+    public List<OpenGame> findOpenVisibleTo(User user, int category, Long cityId, Instant now) {
         return list(
                 """
-                active = true and status = ?1 and (
+                active = true and status = ?1 and startsAt > ?5 and (
                   (group is null and category = ?2 and organizer.city.id = ?3)
                   or (group is not null and group.id in (
                     select gm.group.id from GroupMember gm where gm.active = true and gm.user = ?4
@@ -38,7 +39,8 @@ public class OpenGameRepository implements PanacheRepository<OpenGame> {
                 OpenGameStatus.OPEN,
                 category,
                 cityId,
-                user
+                user,
+                now
         );
     }
 

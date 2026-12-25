@@ -122,7 +122,7 @@ public class OpenGameService {
         if (user.getCity() == null) {
             throw new BadRequestException("Informe sua cidade no perfil");
         }
-        return openGameRepository.findOpenVisibleTo(user, user.getCategory(), user.getCity().getId()).stream()
+        return openGameRepository.findOpenVisibleTo(user, user.getCategory(), user.getCity().getId(), clock.instant()).stream()
                 .map(this::toResponse)
                 .toList();
     }
