@@ -63,7 +63,7 @@ public class CoachService {
     InviteRepository inviteRepository;
 
     @Inject
-    MinioObjectStorage storage;
+    ObjectStorage storage;
 
     @Inject
     Clock clock;

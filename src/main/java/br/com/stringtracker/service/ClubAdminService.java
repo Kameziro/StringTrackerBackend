@@ -55,7 +55,7 @@ public class ClubAdminService {
     Clock clock;
 
     @Inject
-    MinioObjectStorage storage;
+    ObjectStorage storage;
 
     @Transactional
     public ClubProfileResponse getProfile(long clubId) {
@@ -84,7 +84,7 @@ public class ClubAdminService {
         access.requireClubAdmin(clubId);
         Club club = requireClub(clubId);
         String previousUrl = club.getLogoUrl();
-        String url = upload(clubId, MinioObjectStorage.ClubImageKind.LOGO, file);
+        String url = upload(clubId, ObjectStorage.ClubImageKind.LOGO, file);
         club.setLogoUrl(url);
         // O logo reaproveita a chave quando a extensão não muda; apagar o anterior apagaria o novo.
         String previousKey = storage.extractObjectKey(previousUrl);
@@ -102,7 +102,7 @@ public class ClubAdminService {
         if (photos.size() >= MAX_PHOTOS) {
             throw new BusinessRuleException("Limite de 10 fotos atingido");
         }
-        String url = upload(clubId, MinioObjectStorage.ClubImageKind.PHOTO, file);
+        String url = upload(clubId, ObjectStorage.ClubImageKind.PHOTO, file);
         int position = photos.isEmpty() ? 0 : photos.get(photos.size() - 1).getPosition() + 1;
         ClubPhoto photo = ClubPhoto.create(club, url, position);
         photoRepository.persist(photo);
@@ -147,7 +147,7 @@ public class ClubAdminService {
         return ClubProfileResponse.from(club, photoRepository.listByClub(club.getId()), storage);
     }
 
-    private String upload(long clubId, MinioObjectStorage.ClubImageKind kind, FileUpload file) {
+    private String upload(long clubId, ObjectStorage.ClubImageKind kind, FileUpload file) {
         if (file == null || file.size() <= 0) {
             throw new BadRequestException("Envie um arquivo de imagem no campo file");
         }

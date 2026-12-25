@@ -2,7 +2,7 @@ package br.com.stringtracker.dto;
 
 import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.ClubPaymentStatus;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.time.Instant;
 
@@ -16,7 +16,7 @@ public record LessonClubSummaryResponse(
         Instant nextFreeAt
 ) {
 
-    public static LessonClubSummaryResponse from(Club club, Instant nextFreeAt, MinioObjectStorage storage) {
+    public static LessonClubSummaryResponse from(Club club, Instant nextFreeAt, ObjectStorage storage) {
         return new LessonClubSummaryResponse(club.getId(), club.getName(), club.getAddress(),
                 storage.toClientMediaUrl(club.getLogoUrl()), club.getPaymentStatus() == ClubPaymentStatus.CONNECTED,
                 nextFreeAt);

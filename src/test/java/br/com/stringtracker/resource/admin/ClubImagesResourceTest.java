@@ -8,8 +8,8 @@ import br.com.stringtracker.repository.ClubAdminRepository;
 import br.com.stringtracker.repository.ClubPhotoRepository;
 import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.UserRepository;
-import br.com.stringtracker.service.MinioObjectStorage;
-import br.com.stringtracker.service.MinioObjectStorage.ClubImageKind;
+import br.com.stringtracker.service.ObjectStorage;
+import br.com.stringtracker.service.ObjectStorage.ClubImageKind;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -88,15 +88,15 @@ class ClubImagesResourceTest {
         });
     }
 
-    /** Storage sem MinIO: devolve uma URL de mídia por upload e converte URLs como o real. */
-    private MinioObjectStorage installStorageMock() {
-        MinioObjectStorage storage = Mockito.mock(MinioObjectStorage.class);
+    /** Armazenamento simulado: devolve uma URL de mídia por upload e converte URLs como o real. */
+    private ObjectStorage installStorageMock() {
+        ObjectStorage storage = Mockito.mock(ObjectStorage.class);
         when(storage.uploadClubImage(anyLong(), any(), any(), anyLong(), anyString()))
                 .thenAnswer(call -> "/api/media/clubs/%d/%s.jpg".formatted(call.getArgument(0), UUID.randomUUID()));
         when(storage.toClientMediaUrl(anyString())).thenAnswer(call -> call.getArgument(0));
         when(storage.extractObjectKey(anyString()))
                 .thenAnswer(call -> call.<String>getArgument(0).replace("/api/media/", ""));
-        QuarkusMock.installMockForType(storage, MinioObjectStorage.class);
+        QuarkusMock.installMockForType(storage, ObjectStorage.class);
         return storage;
     }
 
@@ -104,7 +104,7 @@ class ClubImagesResourceTest {
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void addPhoto_acceptsJpegPngAndWebp_andListsThemInOrder() {
-        MinioObjectStorage storage = installStorageMock();
+        ObjectStorage storage = installStorageMock();
         String[][] files = {{"a.jpg", "image/jpeg"}, {"b.png", "image/png"}, {"c.webp", "image/webp"}};
 
         for (String[] file : files) {
@@ -151,7 +151,7 @@ class ClubImagesResourceTest {
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void addPhoto_whenTheClubAlreadyHasTen_returns422WithoutUploading() {
-        MinioObjectStorage storage = installStorageMock();
+        ObjectStorage storage = installStorageMock();
         QuarkusTransaction.requiringNew().run(() -> {
             Club club = clubRepository.findById(clubAId);
             for (int i = 0; i < 10; i++) {
@@ -172,7 +172,7 @@ class ClubImagesResourceTest {
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void removePhoto_dropsItFromTheGalleryAndDeletesTheObject() {
-        MinioObjectStorage storage = installStorageMock();
+        ObjectStorage storage = installStorageMock();
         var created = given()
                 .multiPart("file", "a.jpg", new byte[]{1}, "image/jpeg")
                 .when().post("/api/admin/clubs/%d/photos".formatted(clubAId))
@@ -212,7 +212,7 @@ class ClubImagesResourceTest {
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void uploadLogo_setsTheLogoAndReplacesThePreviousObject() {
-        MinioObjectStorage storage = installStorageMock();
+        ObjectStorage storage = installStorageMock();
 
         String first = given()
                 .multiPart("file", "logo.jpg", new byte[]{1}, "image/jpeg")
@@ -255,7 +255,7 @@ class ClubImagesResourceTest {
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void adminOfAnotherClub_isDeniedOnPhotosAndLogo() {
-        MinioObjectStorage storage = installStorageMock();
+        ObjectStorage storage = installStorageMock();
 
         given()
                 .multiPart("file", "a.jpg", new byte[]{1}, "image/jpeg")

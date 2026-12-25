@@ -1,7 +1,7 @@
 package br.com.stringtracker.dto;
 
 import br.com.stringtracker.model.PlayerGroup;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -22,7 +22,7 @@ public class GroupResponse {
             PlayerGroup group,
             long memberCount,
             boolean joined,
-            MinioObjectStorage storage
+            ObjectStorage storage
     ) {
         return new GroupResponse(
                 group.getId(),

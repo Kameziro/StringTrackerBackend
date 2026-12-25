@@ -2,7 +2,7 @@ package br.com.stringtracker.dto;
 
 import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.Coach;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.util.List;
 
@@ -21,14 +21,14 @@ public record CoachMeResponse(
 
     public record Club(long clubId, String name, String logoUrl, CoachPricesResponse prices) {
 
-        static Club from(ClubCoach link, MinioObjectStorage storage) {
+        static Club from(ClubCoach link, ObjectStorage storage) {
             var club = link.getClub();
             return new Club(club.getId(), club.getName(), storage.toClientMediaUrl(club.getLogoUrl()),
                     CoachPricesResponse.from(link));
         }
     }
 
-    public static CoachMeResponse from(Coach coach, List<ClubCoach> links, MinioObjectStorage storage) {
+    public static CoachMeResponse from(Coach coach, List<ClubCoach> links, ObjectStorage storage) {
         var user = coach.getUser();
         return new CoachMeResponse(coach.getId(), user.getName(), storage.toClientMediaUrl(user.getAvatarUrl()),
                 coach.getBio(), CoachOffersResponse.from(coach),

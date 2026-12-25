@@ -3,7 +3,7 @@ package br.com.stringtracker.dto;
 import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.ClubPaymentStatus;
 import br.com.stringtracker.model.ClubPhoto;
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 
 import java.util.List;
 
@@ -20,7 +20,7 @@ public record ClubProfileResponse(
         List<ClubPhotoResponse> photos
 ) {
 
-    public static ClubProfileResponse from(Club club, List<ClubPhoto> photos, MinioObjectStorage storage) {
+    public static ClubProfileResponse from(Club club, List<ClubPhoto> photos, ObjectStorage storage) {
         var city = club.getCity();
         return new ClubProfileResponse(
                 club.getId(),

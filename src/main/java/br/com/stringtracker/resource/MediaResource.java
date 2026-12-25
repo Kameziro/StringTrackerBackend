@@ -1,6 +1,6 @@
 package br.com.stringtracker.resource;
 
-import br.com.stringtracker.service.MinioObjectStorage;
+import br.com.stringtracker.service.ObjectStorage;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -23,29 +23,22 @@ import java.util.Locale;
 public class MediaResource {
 
     @Inject
-    MinioObjectStorage minioObjectStorage;
+    ObjectStorage objectStorage;
 
     @GET
     @Path("/{objectKey:.+}")
     public Response getObject(@PathParam("objectKey") String objectKey) {
         String key = sanitizeObjectKey(objectKey);
-        try {
-            String contentType = minioObjectStorage.probeContentType(key);
-            InputStream stream = minioObjectStorage.openObject(key);
-            StreamingOutput body = output -> {
-                try (InputStream in = stream) {
-                    in.transferTo(output);
-                }
-            };
-            return Response.ok(body)
-                    .type(contentType)
-                    .header("Cache-Control", "public, max-age=3600")
-                    .build();
-        } catch (NotFoundException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new NotFoundException("Arquivo não encontrado");
-        }
+        ObjectStorage.StoredImage image = objectStorage.open(key);
+        StreamingOutput body = output -> {
+            try (InputStream in = image.data()) {
+                in.transferTo(output);
+            }
+        };
+        return Response.ok(body)
+                .type(image.contentType())
+                .header("Cache-Control", "public, max-age=3600")
+                .build();
     }
 
     private static String sanitizeObjectKey(String objectKey) {

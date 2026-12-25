@@ -48,7 +48,7 @@ public class LessonDiscoveryService {
     LessonSlotRepository lessonSlotRepository;
 
     @Inject
-    MinioObjectStorage storage;
+    ObjectStorage storage;
 
     @Inject
     Clock clock;

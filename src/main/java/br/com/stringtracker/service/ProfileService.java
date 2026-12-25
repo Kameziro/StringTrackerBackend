@@ -47,7 +47,7 @@ public class ProfileService {
     DeviceTokenRepository deviceTokenRepository;
 
     @Inject
-    MinioObjectStorage minioObjectStorage;
+    ObjectStorage objectStorage;
 
     @Transactional
     public ProfileResponse updateProfile(User user, UpdateProfileRequest request) {
@@ -61,11 +61,11 @@ public class ProfileService {
         boolean available = Boolean.TRUE.equals(request.getAvailableToday());
         managed.setAvailableToday(available);
         managed.setAvailableTodayAt(available ? Instant.now() : null);
-        return ProfileResponse.from(managed, minioObjectStorage);
+        return ProfileResponse.from(managed, objectStorage);
     }
 
     public ProfileResponse getProfile(User user) {
-        return ProfileResponse.from(user, minioObjectStorage);
+        return ProfileResponse.from(user, objectStorage);
     }
 
     @Transactional
@@ -77,10 +77,10 @@ public class ProfileService {
                 .orElseThrow(() -> new NotFoundException("User not found"));
 
         String previousUrl = managed.getAvatarUrl();
-        String previousKey = minioObjectStorage.extractObjectKey(previousUrl);
+        String previousKey = objectStorage.extractObjectKey(previousUrl);
         String contentType = file.contentType();
         try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            String publicUrl = minioObjectStorage.uploadUserAvatar(
+            String publicUrl = objectStorage.uploadUserAvatar(
                     managed.getId(),
                     in,
                     file.size(),
@@ -91,12 +91,12 @@ public class ProfileService {
             throw new BadRequestException("Não foi possível ler a imagem enviada");
         }
 
-        String newKey = minioObjectStorage.extractObjectKey(managed.getAvatarUrl());
-        // mesmo object key = overwrite no MinIO — não apagar o arquivo novo
+        String newKey = objectStorage.extractObjectKey(managed.getAvatarUrl());
+        // mesmo object key = sobrescrito no armazenamento — não apagar o arquivo novo
         if (previousKey != null && newKey != null && !previousKey.equals(newKey)) {
-            minioObjectStorage.deleteObjectIfPresent(previousUrl);
+            objectStorage.deleteObjectIfPresent(previousUrl);
         }
-        return ProfileResponse.from(managed, minioObjectStorage);
+        return ProfileResponse.from(managed, objectStorage);
     }
 
     @Transactional
