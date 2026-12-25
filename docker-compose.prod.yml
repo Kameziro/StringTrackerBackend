@@ -3,6 +3,40 @@
 # docker compose -f docker-compose.prod.yml up -d --build
 name: padelmatch
 
+# Ambiente da API, comum a ela e às migrações.
+x-api-env: &api-env
+  # Usuário restrito, criado pelo serviço db-api-role: lê e grava linhas, sem mudar tabelas nem ver o banco do Keycloak.
+  POSTGRES_USER: stringtracker_api
+  POSTGRES_PASSWORD: ${API_DB_PASSWORD:?defina API_DB_PASSWORD no .env}
+  # As migrações são do serviço api-migrate; a API não tem permissão (nem senha) para rodá-las.
+  QUARKUS_FLYWAY_MIGRATE_AT_START: "false"
+  POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+  OIDC_AUTH_SERVER_URL: http://keycloak:8180/realms/stringtracker
+  OIDC_TOKEN_ISSUER: http://keycloak:8180/realms/stringtracker
+  OIDC_CLIENT_ID: stringtracker-api
+  OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+  KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
+  KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+  KEYCLOAK_ADMIN_BASE_URL: http://keycloak:8180
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+  MINIO_BUCKET_AVATARS: ${MINIO_BUCKET_AVATARS}
+  # Obrigatórias (a API não sobe sem elas): com `:?`, faltando alguma no .env o compose para antes de trocar
+  # os containers, e a versão no ar continua de pé.
+  TOKEN_CIPHER_KEY: ${TOKEN_CIPHER_KEY:?defina TOKEN_CIPHER_KEY no .env}
+  MP_CLIENT_ID: ${MP_CLIENT_ID:?defina MP_CLIENT_ID no .env}
+  MP_CLIENT_SECRET: ${MP_CLIENT_SECRET:?defina MP_CLIENT_SECRET no .env}
+  MP_REDIRECT_URI: ${MP_REDIRECT_URI:?defina MP_REDIRECT_URI no .env}
+  MP_STATE_KEY: ${MP_STATE_KEY:?defina MP_STATE_KEY no .env}
+  MP_WEBHOOK_SECRET: ${MP_WEBHOOK_SECRET:?defina MP_WEBHOOK_SECRET no .env}
+  # E-mail dos convites: sem SMTP o envio falha e o painel mostra o link para cópia.
+  MAIL_FROM: ${MAIL_FROM:-no-reply@padel.kameziro.com.br}
+  SMTP_HOST: ${SMTP_HOST:-localhost}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -85,43 +119,48 @@ services:
       keycloak:
         condition: service_started
 
+  # Aplica as migrações como dono do banco e sai. O deploy/deploy.sh roda este serviço antes de trocar a API, para que
+  # uma migração com erro não derrube a versão no ar; no `up` ele repete, sem nada a fazer.
+  api-migrate:
+    build: .
+    environment:
+      <<: *api-env
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      QUARKUS_FLYWAY_MIGRATE_AT_START: "true"
+      QUARKUS_INIT_AND_EXIT: "true"
+      QUARKUS_SCHEDULER_ENABLED: "false"
+      QUARKUS_OIDC_TENANT_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Depois das migrações: cria (ou atualiza) o usuário restrito da API e libera as tabelas novas para ele.
+  db-api-role:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/api-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      API_DB_USER: stringtracker_api
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?defina API_DB_PASSWORD no .env}
+    volumes:
+      - ./deploy/db/api-role.sh:/api-role.sh:ro
+    depends_on:
+      api-migrate:
+        condition: service_completed_successfully
+
   api:
     build: .
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_JDBC_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
-      OIDC_AUTH_SERVER_URL: http://keycloak:8180/realms/stringtracker
-      OIDC_TOKEN_ISSUER: http://keycloak:8180/realms/stringtracker
-      OIDC_CLIENT_ID: stringtracker-api
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
-      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
-      KEYCLOAK_ADMIN_BASE_URL: http://keycloak:8180
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      MINIO_BUCKET_AVATARS: ${MINIO_BUCKET_AVATARS}
-      # Obrigatórias (a API não sobe sem elas): com `:?`, faltando alguma no .env o compose para antes de trocar
-      # os containers, e a versão no ar continua de pé.
-      TOKEN_CIPHER_KEY: ${TOKEN_CIPHER_KEY:?defina TOKEN_CIPHER_KEY no .env}
-      MP_CLIENT_ID: ${MP_CLIENT_ID:?defina MP_CLIENT_ID no .env}
-      MP_CLIENT_SECRET: ${MP_CLIENT_SECRET:?defina MP_CLIENT_SECRET no .env}
-      MP_REDIRECT_URI: ${MP_REDIRECT_URI:?defina MP_REDIRECT_URI no .env}
-      MP_STATE_KEY: ${MP_STATE_KEY:?defina MP_STATE_KEY no .env}
-      MP_WEBHOOK_SECRET: ${MP_WEBHOOK_SECRET:?defina MP_WEBHOOK_SECRET no .env}
-      # E-mail dos convites: sem SMTP o envio falha e o painel mostra o link para cópia.
-      MAIL_FROM: ${MAIL_FROM:-no-reply@padel.kameziro.com.br}
-      SMTP_HOST: ${SMTP_HOST:-localhost}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    environment: *api-env
     depends_on:
-      postgres:
-        condition: service_healthy
+      db-api-role:
+        condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
       keycloak:

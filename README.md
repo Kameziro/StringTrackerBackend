@@ -350,6 +350,18 @@ ln -s /opt/padelmatch/deploy/nginx/padel.kameziro.com.br.conf /etc/nginx/sites-e
 nginx -t && systemctl reload nginx
 ```
 
+### Usuário do banco
+
+Em produção a API acessa o Postgres como `stringtracker_api`, que só lê e grava linhas do banco da aplicação: não cria, altera nem apaga tabelas e não conecta no banco do Keycloak. O dono do banco (`POSTGRES_USER`) fica com as migrações e o Keycloak. A cada deploy, nesta ordem (`deploy/deploy.sh`):
+
+1. `api-migrate` aplica as migrações como dono do banco e sai. Se falhar, o deploy para e a API no ar continua. Isso vale pelo `deploy.sh`; um `up -d` direto remove a API antiga antes de esperar a migração.
+2. `db-api-role` (`deploy/db/api-role.sh`) cria o usuário, atualiza a senha com a do `.env` e libera as tabelas novas.
+3. `api` sobe sem rodar migrações e sem a senha do dono.
+
+**VPS que já existe:** antes do deploy, acrescente `API_DB_PASSWORD` ao `/opt/padelmatch/.env` (`openssl rand -hex 24`). Sem ela o deploy para antes de trocar qualquer container. O primeiro deploy com esta mudança ainda roda o `deploy.sh` antigo, que faz só o `up`: acompanhe-o. Para trocar a senha, mude o `.env` e refaça o deploy.
+
+Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao subir.
+
 ### Proteção contra força bruta
 
 - **Por conta (Keycloak):** depois de 10 senhas erradas a conta fica bloqueada por 1 minuto; se os erros continuam, bloqueia de novo, por até 15 minutos. Quem já está logado continua. Durante o bloqueio, a senha certa também recebe `Usuário ou senha inválidos`: o Keycloak não revela que a conta está bloqueada.
@@ -389,6 +401,7 @@ O console do Keycloak não é exposto. Para usá-lo, publique `127.0.0.1:8180:81
 .
 ├── docker-compose.yml          # postgres, minio, minio-init, keycloak (profile full)
 ├── docker-compose.prod.yml     # produção: + api em 127.0.0.1:8080, sem portas internas expostas
+├── deploy/db/                  # usuário restrito da API no Postgres
 ├── deploy/nginx/               # site do Nginx do host (HTTPS + proxy para a API)
 ├── Dockerfile                  # imagem da API (JVM)
 ├── keycloak/realm-stringtracker.json

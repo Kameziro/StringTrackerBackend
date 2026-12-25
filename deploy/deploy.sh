@@ -6,5 +6,11 @@ set -eu
 cd /opt/padelmatch
 git fetch -q origin main
 git checkout -q -B main origin/main
-docker compose -f docker-compose.prod.yml up -d --build
+compose="docker compose -f docker-compose.prod.yml"
+$compose build
+# O banco vem antes, com a API antiga no ar: se a migração falhar, o script para aqui e nada é trocado.
+# (O `up` sozinho não serve: ele remove o container antigo da API antes de esperar a migração.)
+$compose run --rm api-migrate
+$compose run --rm --no-deps db-api-role
+$compose up -d
 docker image prune -f >/dev/null
