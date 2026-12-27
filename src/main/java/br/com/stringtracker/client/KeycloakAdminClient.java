@@ -125,16 +125,17 @@ public interface KeycloakAdminClient {
         }
     }
 
-    /** Cria usuário sem senha — a senha é definida em {@link #resetPassword}. */
+    /** A senha vai junto: em outra chamada, uma falha no meio deixaria a conta sem senha e o e-mail preso a ela. */
     record CreateUserPayload(
             String username,
             String email,
             boolean enabled,
             boolean emailVerified,
             String firstName,
-            String lastName
+            String lastName,
+            List<Credential> credentials
     ) {
-        public static CreateUserPayload of(String email, String name) {
+        public static CreateUserPayload of(String email, String name, String password) {
             NameParts parts = NameParts.from(email, name);
             String normalized = email.trim().toLowerCase();
             return new CreateUserPayload(
@@ -143,7 +144,8 @@ public interface KeycloakAdminClient {
                     true,
                     false,
                     parts.firstName(),
-                    parts.lastName()
+                    parts.lastName(),
+                    List.of(Credential.password(password))
             );
         }
     }

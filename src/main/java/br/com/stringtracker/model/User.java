@@ -10,6 +10,7 @@ import jakarta.persistence.UniqueConstraint;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
@@ -20,6 +21,8 @@ import java.time.Instant;
 })
 @Getter
 @Setter
+// Grava só o que mudou: salvar o perfil não pode desfazer uma confirmação de e-mail feita ao mesmo tempo.
+@DynamicUpdate
 @NoArgsConstructor
 public class User extends BaseEntity {
 

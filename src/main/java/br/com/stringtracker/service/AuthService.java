@@ -346,11 +346,10 @@ public class AuthService {
             String password
     ) {
         String authorization = "Bearer " + adminToken;
-        String userId;
         try (Response createResponse = keycloakAdminClient.createUser(
                 realm,
                 authorization,
-                KeycloakAdminClient.CreateUserPayload.of(email, displayName)
+                KeycloakAdminClient.CreateUserPayload.of(email, displayName, password)
         )) {
             int status = createResponse.getStatus();
             if (status == 409) {
@@ -362,7 +361,6 @@ public class AuthService {
                 throw new IdentityProviderUnavailableException(
                         "Falha ao criar usuário no provedor de identidade (" + status + ")");
             }
-            userId = extractUserId(createResponse);
         } catch (UserAlreadyExistsException e) {
             throw e;
         } catch (WebApplicationException e) {
@@ -377,13 +375,6 @@ public class AuthService {
             throw new IdentityProviderUnavailableException(
                     "Não foi possível contactar o provedor de identidade", e);
         }
-
-        if (userId == null || userId.isBlank()) {
-            throw new IdentityProviderUnavailableException(
-                    "Provedor de identidade não retornou o id do usuário criado");
-        }
-
-        applyPassword(authorization, userId, password);
     }
 
     private void updateKeycloakUser(
@@ -489,18 +480,6 @@ public class AuthService {
             throw new IdentityProviderUnavailableException(
                     "Não foi possível autenticar no admin do provedor de identidade", e);
         }
-    }
-
-    private static String extractUserId(Response response) {
-        String location = response.getHeaderString("Location");
-        if (location == null || location.isBlank()) {
-            return null;
-        }
-        int slash = location.lastIndexOf('/');
-        if (slash < 0 || slash == location.length() - 1) {
-            return null;
-        }
-        return location.substring(slash + 1);
     }
 
     private static String extractJwtSubject(String accessToken) {

@@ -4,6 +4,7 @@ import br.com.stringtracker.model.AccountToken;
 import br.com.stringtracker.model.AccountTokenPurpose;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.AccountTokenRepository;
+import br.com.stringtracker.repository.DeviceTokenRepository;
 import br.com.stringtracker.repository.UserRepository;
 import io.quarkus.mailer.Mail;
 import io.quarkus.mailer.reactive.ReactiveMailer;
@@ -62,6 +63,9 @@ public class AccountEmailService {
 
     @Inject
     AccountTokenRepository tokenRepository;
+
+    @Inject
+    DeviceTokenRepository deviceTokenRepository;
 
     @Inject
     ReactiveMailer mailer;
@@ -165,6 +169,10 @@ public class AccountEmailService {
         QuarkusTransaction.requiringNew().run(() -> {
             tokenRepository.useAll(reset.userId(), PASSWORD_RESET, Instant.now());
             markVerified(reset.userId());
+            // As sessões foram encerradas: os aparelhos delas param de receber avisos até o próximo login.
+            deviceTokenRepository.update(
+                    "active = false, exclusionDate = ?1, updateDate = ?1 where user.id = ?2 and active = true",
+                    Instant.now(), reset.userId());
         });
     }
 

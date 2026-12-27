@@ -3,8 +3,10 @@ package br.com.stringtracker.resource;
 import br.com.stringtracker.client.KeycloakAdminClient;
 import br.com.stringtracker.client.KeycloakTokenClient;
 import br.com.stringtracker.model.AccountTokenPurpose;
+import br.com.stringtracker.model.DeviceToken;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.AccountTokenRepository;
+import br.com.stringtracker.repository.DeviceTokenRepository;
 import br.com.stringtracker.repository.UserRepository;
 import br.com.stringtracker.service.AuthService;
 import br.com.stringtracker.support.AccountMailbox;
@@ -23,12 +25,14 @@ import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.rest.client.inject.RestClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -44,7 +48,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -65,6 +68,9 @@ class AccountPageResourceTest {
 
     @Inject
     AccountTokenRepository tokenRepository;
+
+    @Inject
+    DeviceTokenRepository deviceTokenRepository;
 
     @Inject
     EntityManager entityManager;
@@ -116,6 +122,48 @@ class AccountPageResourceTest {
         long stored = QuarkusTransaction.requiringNew().call(() -> tokenRepository.count("tokenHash", token));
         assertEquals(0, stored);
         assertEquals(1, mailbox.received(email, CONFIRMATION).size());
+    }
+
+    @Test
+    void register_sendsThePasswordTogetherWithTheAccount() {
+        register();
+
+        // Em duas chamadas, uma falha entre elas deixaria uma conta sem senha, que ninguém consegue retomar.
+        ArgumentCaptor<KeycloakAdminClient.CreateUserPayload> payload =
+                ArgumentCaptor.forClass(KeycloakAdminClient.CreateUserPayload.class);
+        verify(admin).createUser(anyString(), anyString(), payload.capture());
+        assertEquals(List.of(KeycloakAdminClient.Credential.password("segredo1")), payload.getValue().credentials());
+        verify(admin, never()).resetPassword(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void confirmation_survivesAProfileUpdateThatStartedBeforeIt() {
+        register();
+        String token = mailbox.awaitToken(email, CONFIRMATION);
+
+        QuarkusTransaction.requiringNew().run(() -> {
+            User loadedBefore = userRepository.findByEmail(email).orElseThrow();
+            given().contentType(ContentType.URLENC).formParam("token", token)
+                    .post("/api/auth/" + CONFIRMATION).then().statusCode(200);
+            loadedBefore.setName("Ana Souza");
+        });
+
+        assertEquals("Ana Souza", user().getName());
+        assertTrue(user().isEmailVerified());
+    }
+
+    @Test
+    void newPassword_stopsPushesToTheDevicesOfTheClosedSessions() {
+        register();
+        long userId = user().getId();
+        QuarkusTransaction.requiringNew().run(() -> deviceTokenRepository.persist(
+                DeviceToken.create(userRepository.findById(userId), "ExponentPushToken[" + UUID.randomUUID() + "]", "ios")));
+        requestRecovery(email);
+
+        submitPassword(mailbox.awaitToken(email, RESET), "nova-senha", "nova-senha").statusCode(200);
+
+        assertEquals(List.of(), QuarkusTransaction.requiringNew().call(() ->
+                deviceTokenRepository.findByUserIds(List.of(userId))));
     }
 
     @Test
@@ -220,7 +268,7 @@ class AccountPageResourceTest {
         open(RESET, token).statusCode(200);
         submitPassword(token, "curta", "curta").statusCode(400);
         submitPassword(token, "nova-senha", "outra-senha").statusCode(400).body(containsString("não são iguais"));
-        verify(admin, times(1)).resetPassword(anyString(), anyString(), anyString(), any());
+        verify(admin, never()).resetPassword(anyString(), anyString(), anyString(), any());
 
         submitPassword(token, "nova-senha", "nova-senha").statusCode(200).body(containsString("Senha alterada"));
 
