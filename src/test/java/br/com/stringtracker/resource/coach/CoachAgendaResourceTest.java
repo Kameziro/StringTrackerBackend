@@ -10,6 +10,7 @@ import br.com.stringtracker.model.schedule.LessonSlotStatus;
 import br.com.stringtracker.model.schedule.LessonType;
 import br.com.stringtracker.model.schedule.PaymentStatus;
 import br.com.stringtracker.repository.BookingRepository;
+import br.com.stringtracker.repository.ClubCoachRepository;
 import br.com.stringtracker.repository.LessonSlotRepository;
 import br.com.stringtracker.service.ClockProducer;
 import br.com.stringtracker.support.ScheduleFixtures;
@@ -54,6 +55,9 @@ class CoachAgendaResourceTest {
 
     @Inject
     LessonSlotRepository lessonSlotRepository;
+
+    @Inject
+    ClubCoachRepository clubCoachRepository;
 
     private ClubCoach linkA;
     private ClubCoach linkB;
@@ -184,6 +188,21 @@ class CoachAgendaResourceTest {
                 .body("slots[0].status", equalTo("BLOCKED"))
                 .body("slots[1].status", equalTo("FREE"))
                 .body("slots[1].lessons", empty());
+    }
+
+    @Test
+    @TestSecurity(user = COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = COACH)})
+    void clubsTheCoachLeftDisappear_butAClosedClubStillShowsTheLessonsAlreadyBooked() {
+        slot(linkA, Duration.ZERO);
+        long closedClubSlot = slot(linkB, Duration.ofHours(3));
+        QuarkusTransaction.requiringNew().run(() -> {
+            clubCoachRepository.findById(linkA.getId()).markExcluded();
+            clubCoachRepository.findById(linkB.getId()).getClub().markExcluded();
+        });
+
+        given().queryParam("from", "2026-10-05").queryParam("to", "2026-10-11").when().get("/api/coach/me/agenda")
+                .then().statusCode(200).body("slots.slotId", contains((int) closedClubSlot));
     }
 
     @Test

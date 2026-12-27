@@ -1,6 +1,7 @@
 package br.com.stringtracker.resource;
 
 import br.com.stringtracker.model.Club;
+import br.com.stringtracker.model.Coach;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.UserRepository;
 import br.com.stringtracker.support.ScheduleFixtures;
@@ -26,6 +27,7 @@ class StudentSearchResourceTest {
 
     private static final String ADMIN = "kc-search-admin";
     private static final String COACH = "kc-search-coach";
+    private static final String FORMER_COACH = "kc-search-former-coach";
     private static final String COMMON = "kc-search-common";
 
     @Inject
@@ -44,7 +46,12 @@ class StudentSearchResourceTest {
         QuarkusTransaction.requiringNew().run(() -> {
             Club club = fixtures.club("Busca Clube");
             fixtures.admin(club, fixtures.user(ADMIN));
-            fixtures.coach(fixtures.user(COACH));
+            fixtures.link(club, fixtures.coach(fixtures.user(COACH)), null, null);
+            Coach former = fixtures.coach(fixtures.user(FORMER_COACH));
+            fixtures.link(club, former, null, null).markExcluded();
+            Club closed = fixtures.club("Busca Clube Fechado");
+            fixtures.link(closed, former, null, null);
+            closed.markExcluded();
             fixtures.user(COMMON);
             clubId = club.getId();
             String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -119,6 +126,14 @@ class StudentSearchResourceTest {
     void coachCanSearchToo() {
         given().queryParam("q", targetName).when().get("/api/coach/me/students")
                 .then().statusCode(200).body("id", contains((int) targetId));
+    }
+
+    @Test
+    @TestSecurity(user = FORMER_COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = FORMER_COACH)})
+    void aCoachWithoutAnActiveLinkToAnActiveClub_gets403() {
+        given().queryParam("q", targetName).when().get("/api/coach/me/students").then().statusCode(403);
+        given().when().get("/api/coach/me").then().statusCode(200).body("clubs", hasSize(0));
     }
 
     @Test

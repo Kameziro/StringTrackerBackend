@@ -12,6 +12,7 @@ import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.CoachRepository;
 import br.com.stringtracker.repository.InviteRepository;
 import br.com.stringtracker.repository.UserRepository;
+import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.mailer.Mail;
 import io.quarkus.mailer.MockMailbox;
 import io.quarkus.narayana.jta.QuarkusTransaction;
@@ -72,9 +73,16 @@ class InviteServiceTest {
     @Inject
     MockMailbox mailbox;
 
+    @Inject
+    ScheduleFixtures fixtures;
+
     @BeforeEach
     void clearMailbox() {
         mailbox.clear();
+        QuarkusTransaction.requiringNew().run(() -> {
+            fixtures.user(INVITER).setPlatformAdmin(true);
+            fixtures.user(GUEST).setEmail(GUEST_EMAIL);
+        });
     }
 
     @Test
@@ -142,6 +150,8 @@ class InviteServiceTest {
         String email = unique("resend") + "@example.com";
 
         String oldToken = tokenOf(invites.inviteClubAdmin(clubId, email).link());
+        QuarkusTransaction.requiringNew().run(() -> inviteRepository.findByTokenHash(sha256Hex(oldToken)).orElseThrow()
+                .setRegistrationDate(Instant.now().minus(Duration.ofMinutes(2))));
         String newToken = tokenOf(invites.inviteClubAdmin(clubId, email).link());
 
         assertNotEquals(oldToken, newToken);
@@ -175,9 +185,9 @@ class InviteServiceTest {
             @Claim(key = "email", value = GUEST_EMAIL),
             @Claim(key = "name", value = "Guest")
     })
-    void acceptClubAdminInvite_withAnotherEmail_makesTheUserAdminAndRecordsWhoAccepted() {
+    void acceptClubAdminInvite_ignoresCaseInTheEmail_makesTheUserAdminAndRecordsWhoAccepted() {
         long clubId = newClub();
-        String token = seedInvite(InviteKind.CLUB_ADMIN, clubId, "invited.address@example.com", Instant.now().plus(Duration.ofDays(1)));
+        String token = seedInvite(InviteKind.CLUB_ADMIN, clubId, " Guest.INVITE@example.com ", Instant.now().plus(Duration.ofDays(1)));
 
         InviteAcceptedResponse accepted = invites.accept(token);
 

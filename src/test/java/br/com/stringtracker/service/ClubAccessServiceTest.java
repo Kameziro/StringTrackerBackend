@@ -206,5 +206,6 @@ class ClubAccessServiceTest {
     @JwtSecurity(claims = {@Claim(key = "sub", value = FORMER_COACH)})
     void coach_whoseProfileWasDeactivated_isDenied() {
         assertThrows(ForbiddenException.class, () -> access.requireCoach(formerCoachId));
+        assertThrows(ForbiddenException.class, () -> access.requireCurrentCoach());
     }
 }

@@ -84,12 +84,15 @@ public class LessonSlotRepository implements PanacheRepository<LessonSlot> {
         getEntityManager().lock(coach, LockModeType.PESSIMISTIC_WRITE);
     }
 
-    /** Horários do professor, em todos os clubes, que começam entre {@code from} (inclusive) e {@code until} (exclusivo), sem os removidos. */
+    /**
+     * Horários do professor, em todos os clubes onde ele ainda atende, que começam entre {@code from} (inclusive) e
+     * {@code until} (exclusivo), sem os removidos. Clube desativado não some: as aulas já marcadas continuam valendo.
+     */
     public List<LessonSlot> listOfCoach(long coachId, Instant from, Instant until) {
         return getEntityManager().createQuery("""
                         select s from LessonSlot s join fetch s.clubCoach cc join fetch cc.club
                         where s.coach.id = :coachId and s.startsAt >= :from and s.startsAt < :until
-                          and s.status <> :removed and s.active = true
+                          and s.status <> :removed and s.active = true and cc.active = true
                         order by s.startsAt, s.id
                         """, LessonSlot.class)
                 .setParameter("coachId", coachId)

@@ -2,6 +2,7 @@ package br.com.stringtracker.service;
 
 import br.com.stringtracker.model.Coach;
 import br.com.stringtracker.repository.ClubAdminRepository;
+import br.com.stringtracker.repository.ClubCoachRepository;
 import br.com.stringtracker.repository.CoachRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,6 +27,9 @@ public class ClubAccessService {
     @Inject
     CoachRepository coachRepository;
 
+    @Inject
+    ClubCoachRepository clubCoachRepository;
+
     public void requirePlatformAdmin() {
         if (!currentUserService.requireCurrentUser().isPlatformAdmin()) {
             throw new ForbiddenException("Acesso restrito aos administradores da plataforma");
@@ -49,7 +53,17 @@ public class ClubAccessService {
     /** Perfil de professor do usuário atual; 403 se ele ainda não aceitou nenhum convite de professor. */
     public Coach requireCurrentCoach() {
         return coachRepository.findByUserId(currentUserService.requireCurrentUser().getId())
+                .filter(Coach::isActive)
                 .orElseThrow(() -> new ForbiddenException("Você não é professor"));
+    }
+
+    /** Professor atual que ainda atende em algum clube ativo; é o exigido para ver dados de outras pessoas. */
+    public Coach requireLinkedCoach() {
+        Coach coach = requireCurrentCoach();
+        if (clubCoachRepository.listActiveOfCoach(coach.getId()).isEmpty()) {
+            throw new ForbiddenException("Você não é professor de nenhum clube");
+        }
+        return coach;
     }
 
     public Set<Long> adminClubIds() {

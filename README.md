@@ -247,6 +247,19 @@ Usado no onboarding antes do login.
 | `GET` | `/api/clubs` | Clubes ativos (seed: Maranhão, Met Pad, Smart Pad, Inner Pad) |
 | `GET` | `/api/players?availableToday=true` | Mesma categoria e cidade do usuário autenticado. Sem `availableToday=true` devolve lista vazia. Exige perfil com categoria e cidade. |
 
+### Convites e equipe do clube
+
+| Método | Rota | Notas |
+|--------|------|-------|
+| `POST` | `/api/admin/clubs/{clubId}/admin-invites`, `.../coach-invites` | `{ email }`. Até 30 convites por clube em 24 horas e 1 minuto entre dois para o mesmo e-mail; acima disso, `422`. O limite do clube não vale para o admin da plataforma |
+| `DELETE` | `/api/admin/clubs/{clubId}/invites/{inviteId}` | Cancela um convite pendente (`id` nas listas de `pendingInvites`) → `204` |
+| `POST` | `/api/invites/{token}/accept` | Só a conta com o e-mail convidado; outra recebe `422` e o convite continua valendo |
+| `GET` | `/api/platform/clubs/{id}/admins` | Admins e convites pendentes, para o admin da plataforma |
+| `DELETE` | `/api/platform/clubs/{id}/admins/{userId}` | Só o admin da plataforma; o último admin não sai (`422`) |
+| `DELETE` | `/api/platform/clubs/{id}/invites/{inviteId}` | Cancela um convite pendente → `204` |
+
+O convite deixa de valer (`410`) se quem convidou perder o papel que permitia convidar. Desvincular um professor ou remover um admin invalida os convites pendentes dele naquele clube.
+
 ### Grupos
 
 Papéis: `ADMIN` (criador), `MODERATOR`, `MEMBER`.
@@ -381,7 +394,7 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 | Rotas | Limite | Folga |
 | --- | --- | --- |
-| `login`, `register`, `email-available`, `password-recovery`, `password-reset` | 30 por minuto | 20 |
+| `login`, `register`, `email-available`, `password-recovery`, `password-reset` e o cadastro pelo convite | 30 por minuto | 20 |
 | outras de `/api/auth`, `/api/invites`, webhook e envio de fotos | 5 por segundo | 100 |
 | `/api/media` (fotos) | 20 por segundo | 200 |
 
