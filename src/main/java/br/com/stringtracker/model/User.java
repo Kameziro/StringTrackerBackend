@@ -53,4 +53,21 @@ public class User extends BaseEntity {
     /** Administrador da plataforma (cadastra clubes). Definido direto no banco. */
     @Column(name = "platform_admin", nullable = false)
     private boolean platformAdmin;
+
+    /** Quando o dono do endereço confirmou o e-mail. O emailVerified do Keycloak não é usado. */
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
+    /** Falso só nas contas criadas antes de a confirmação existir. */
+    @Column(name = "email_verification_required", nullable = false)
+    private boolean emailVerificationRequired = true;
+
+    public boolean isEmailVerified() {
+        return emailVerifiedAt != null;
+    }
+
+    /** O e-mail serve para encontrar a conta: confirmado, ou de uma conta anterior à confirmação. */
+    public boolean isFindableByEmail() {
+        return isEmailVerified() || !emailVerificationRequired;
+    }
 }

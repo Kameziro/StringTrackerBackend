@@ -195,6 +195,14 @@ curl -s -X POST http://localhost:8080/api/auth/logout \
 
 `register` exige `email`, senha (6–128), `name` (2–120), `category` (1–8) e `cityId`.
 
+### Confirmação do e-mail e nova senha
+
+Conta nova nasce com o e-mail não confirmado e recebe um link, válido por 3 dias. Nada fica bloqueado enquanto isso: a conta só não aparece na busca de aluno por e-mail. As contas anteriores a essa regra continuam aparecendo e recebem o link uma vez, no próximo login.
+
+Quem esqueceu a senha (ou encontrou o próprio e-mail já cadastrado) pede um link em `/api/auth/password-recovery`. A troca encerra as sessões abertas e confirma o e-mail; uma conta desativada continua desativada.
+
+Os links abrem páginas da própria API, no endereço de `account.public-base-url` (`ACCOUNT_PUBLIC_BASE_URL`). Usam o mesmo SMTP dos convites: sem ele, os links não chegam e só fica um aviso no log.
+
 ## API
 
 Prefixo: `/api`. JSON UTF-8. CORS liberado em dev.
@@ -217,14 +225,17 @@ Usado no onboarding antes do login.
 | `POST` | `/api/auth/refresh` | `200` / `401` sessão expirada |
 | `POST` | `/api/auth/logout` | `204` |
 | `GET` | `/api/auth/email-available?email=` | `{ "available": true }` |
+| `POST` | `/api/auth/password-recovery` | `{ email }` → `202`, com ou sem conta. Um link a cada 15 minutos |
+| `GET` / `POST` | `/api/auth/password-recovery`, `/password-reset`, `/email-confirmation` | Páginas HTML dos links |
 
 ### Perfil (`/api/me`)
 
 | Método | Rota | Corpo / notas |
 |--------|------|----------------|
-| `GET` | `/api/me/profile` | `{ id, name, email, category, cityId, cityName, stateId, stateUf, availableToday, availableTodayAt, avatarUrl? }` |
+| `GET` | `/api/me/profile` | `{ id, name, email, category, cityId, cityName, stateId, stateUf, availableToday, availableTodayAt, avatarUrl?, emailVerified }` |
 | `PUT` | `/api/me/profile` | `{ name, category (1–8), cityId, availableToday }` |
 | `POST` | `/api/me/profile/avatar` | `multipart` campo `file` (JPEG/PNG/WebP, máx. ~5 MB) |
+| `POST` | `/api/me/email-confirmation` | Reenvia o link de confirmação: `202`; `204` se já confirmado; `429` antes de 5 minutos |
 | `GET` | `/api/me/availability` | Slots semanais |
 | `PUT` | `/api/me/availability` | `{ slots: [{ dayOfWeek (1–7), startTime, endTime, clubId? }] }` |
 | `POST` | `/api/me/device-token` | `{ expoPushToken, platform }` → `204` |
@@ -307,11 +318,11 @@ O `avatarUrl` / `bannerUrl` devolvido pela API aponta para esse proxy (mesmo hos
 | Status | Quando |
 |--------|--------|
 | `400` | Validação / regra de negócio (`BadRequestException`) |
-| `401` | Credenciais inválidas ou JWT ausente |
+| `401` | Credenciais inválidas, conta com ação pendente no Keycloak (ex.: trocar a senha) ou JWT ausente |
 | `403` | Sem permissão (ex.: confirmar jogo sem ser organizador) |
 | `404` | Recurso ou arquivo de mídia inexistente |
 | `409` | E-mail já cadastrado |
-| `502` | Keycloak indisponível ou perfil IdP incompleto |
+| `502` | Keycloak indisponível |
 
 ## Banco (Flyway)
 
@@ -370,7 +381,7 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 | Rotas | Limite | Folga |
 | --- | --- | --- |
-| `login`, `register`, `email-available` | 30 por minuto | 20 |
+| `login`, `register`, `email-available`, `password-recovery`, `password-reset` | 30 por minuto | 20 |
 | outras de `/api/auth`, `/api/invites`, webhook e envio de fotos | 5 por segundo | 100 |
 | `/api/media` (fotos) | 20 por segundo | 200 |
 

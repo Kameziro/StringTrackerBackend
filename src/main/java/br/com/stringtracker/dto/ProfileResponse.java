@@ -25,6 +25,7 @@ public class ProfileResponse {
     private boolean availableToday;
     private Instant availableTodayAt;
     private String avatarUrl;
+    private boolean emailVerified;
 
     public static ProfileResponse from(User user, ObjectStorage storage) {
         City city = user.getCity();
@@ -42,7 +43,8 @@ public class ProfileResponse {
                 city != null ? city.getState().getUf() : null,
                 user.isAvailableToday(),
                 user.getAvailableTodayAt(),
-                avatar
+                avatar,
+                user.isEmailVerified()
         );
     }
 }
