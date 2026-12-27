@@ -180,12 +180,33 @@ class SlotGenerationJobTest {
     }
 
     @Test
+    void anOldBlockThatPartlyOverlapsAnother_opensItsOtherHours() {
+        setClock("2026-10-05T12:00:00Z");
+        long coachId = QuarkusTransaction.requiringNew().call(() -> {
+            ClubCoach first = newClubCoach("Cruzado A");
+            newBlock(first, 2);
+            ClubCoach second = ClubCoach.create(newClubCoach("Cruzado B").getClub(), first.getCoach());
+            clubCoachRepository.persist(second);
+            // 20h-23h cruza só a última aula do outro bloco (18h-21h).
+            scheduleBlockRepository.persist(ScheduleBlock.create(second, LessonKind.PRIVATE, (short) 2,
+                    LocalTime.of(20, 0), LocalTime.of(23, 0), (short) 60, (short) 1));
+            return first.getCoach().getId();
+        });
+
+        job.extendAll();
+
+        // Por terça: 18h, 19h e 20h do primeiro bloco, 21h e 22h do segundo.
+        assertEquals(20, startsOf(coachId).size());
+        assertEquals(20, startsOf(coachId).stream().distinct().count());
+    }
+
+    @Test
     void aBlockThatConflictsWithAnotherDoesNotStopTheRest() {
         setClock("2026-10-05T12:00:00Z");
         long[] ids = QuarkusTransaction.requiringNew().call(() -> {
             ClubCoach first = newClubCoach("Conflito A");
             newBlock(first, 2);
-            // Mesmo professor em outro clube, com o mesmo horário: gerar este bloco viola o EXCLUDE.
+            // Mesmo professor em outro clube, com o mesmo horário: nenhum horário deste bloco pode abrir.
             ClubCoach clash = ClubCoach.create(newClubCoach("Conflito B").getClub(), first.getCoach());
             clash.setPriceSinglesCents(10000L);
             clubCoachRepository.persist(clash);
@@ -197,7 +218,7 @@ class SlotGenerationJobTest {
 
         job.extendAll();
 
-        // O primeiro bloco ganhou os 12 horários; o conflitante foi desfeito; o saudável não foi afetado.
+        // O primeiro bloco ganhou os 12 horários; o conflitante não abriu nenhum; o saudável não foi afetado.
         assertEquals(12, startsOf(ids[0]).size());
         assertEquals(12, startsOf(ids[1]).size());
     }
