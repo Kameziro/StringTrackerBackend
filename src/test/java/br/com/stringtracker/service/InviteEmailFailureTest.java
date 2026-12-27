@@ -14,14 +14,22 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Com o envio de verdade ligado (nos outros testes ele é simulado): sem servidor de e-mail o convite continua valendo. */
 @QuarkusTest
@@ -83,5 +91,48 @@ class InviteEmailFailureTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    @Test
+    @TestSecurity(user = INVITER)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = INVITER)})
+    void smtpWithoutStartTls_neverReceivesTheMessage() throws IOException {
+        List<String> received = new CopyOnWriteArrayList<>();
+        try (ServerSocket plain = new ServerSocket(smtpPort, 10, InetAddress.getByName("127.0.0.1"))) {
+            Thread.ofVirtual().start(() -> servePlainSmtp(plain, received));
+            assertInviteWorksWithoutTheEmail();
+        }
+        assertTrue(received.stream().anyMatch(line -> line.startsWith("EHLO")), received.toString());
+        assertTrue(received.stream().noneMatch(line -> line.startsWith("MAIL") || line.startsWith("AUTH")),
+                received.toString());
+    }
+
+    /** Servidor que aceita tudo, mas não oferece STARTTLS. */
+    private static void servePlainSmtp(ServerSocket server, List<String> received) {
+        try (Socket socket = server.accept();
+             BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+             OutputStream out = socket.getOutputStream()) {
+            reply(out, "220 teste");
+            boolean inMessage = false;
+            for (String line = in.readLine(); line != null; line = in.readLine()) {
+                if (inMessage) {
+                    if (line.equals(".")) {
+                        inMessage = false;
+                        reply(out, "250 ok");
+                    }
+                    continue;
+                }
+                received.add(line);
+                inMessage = line.equals("DATA");
+                reply(out, inMessage ? "354 envie" : "250 ok");
+            }
+        } catch (IOException e) {
+            // O cliente desistiu ou o teste acabou.
+        }
+    }
+
+    private static void reply(OutputStream out, String line) throws IOException {
+        out.write((line + "\r\n").getBytes(StandardCharsets.UTF_8));
+        out.flush();
     }
 }
