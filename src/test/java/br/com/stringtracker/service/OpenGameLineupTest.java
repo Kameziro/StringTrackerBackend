@@ -16,6 +16,8 @@ import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.NotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -81,7 +83,11 @@ class OpenGameLineupTest {
         push = Mockito.mock(ExpoPushService.class);
         Mockito.when(push.gameData(anyLong())).thenReturn(Map.of("gameId", "1"));
         QuarkusMock.installMockForType(push, ExpoPushService.class);
-        QuarkusTransaction.requiringNew().run(() -> List.of(ORG, ANA, BRUNO, CAIO, DUDA).forEach(this::createIfMissing));
+        QuarkusTransaction.requiringNew().run(() -> {
+            List.of(ORG, ANA, BRUNO, CAIO, DUDA).forEach(this::createIfMissing);
+            // Os jogos dos outros testes contam no limite de jogos por jogador.
+            openGameRepository.update("status = ?1 where organizer = ?2", OpenGameStatus.CANCELLED, user(ORG));
+        });
     }
 
     private void createIfMissing(String keycloakId) {
@@ -131,12 +137,17 @@ class OpenGameLineupTest {
         return QuarkusTransaction.requiringNew().call(() -> service.confirm(user(ORG), gameId));
     }
 
+    private OpenGameResponse remove(String organizer, long gameId, String player) {
+        long playerId = idOf(player);
+        return QuarkusTransaction.requiringNew().call(() -> service.removePlayer(user(organizer), gameId, playerId));
+    }
+
     private OpenGameResponse cancel(long gameId) {
         return QuarkusTransaction.requiringNew().call(() -> service.cancel(user(ORG), gameId));
     }
 
     private OpenGameResponse get(long gameId) {
-        return QuarkusTransaction.requiringNew().call(() -> service.get(gameId));
+        return QuarkusTransaction.requiringNew().call(() -> service.get(user(ORG), gameId));
     }
 
     private long fullGame() {
@@ -235,6 +246,78 @@ class OpenGameLineupTest {
         assertEquals(1, join(ANA, gameId).getInterestedCount());
 
         verify(push, times(1)).notifyUser(eq(idOf(ORG)), eq("Interesse no seu jogo"), anyString(), any());
+    }
+
+    @Test
+    void joiningAndLeavingRepeatedly_stopsPushingTheOrganizer() {
+        long gameId = futureGame();
+        for (int i = 0; i < 5; i++) {
+            join(ANA, gameId);
+            decline(ANA, gameId);
+        }
+
+        verify(push, times(4)).notifyUser(eq(idOf(ORG)), anyString(), anyString(), any());
+        // O vaivém de um jogador não cala os avisos sobre os outros.
+        join(BRUNO, gameId);
+        verify(push).notifyUser(eq(idOf(ORG)), eq("Interesse no seu jogo"), eq(BRUNO + " quer jogar"), any());
+    }
+
+    @Test
+    void organizerRemovesAPlayer_reopensTheSeat_andThatPlayerCannotComeBack() {
+        long gameId = fullGame();
+
+        OpenGameResponse after = remove(ORG, gameId, BRUNO);
+
+        assertEquals(OpenGameStatus.OPEN, after.getStatus());
+        assertEquals(2, after.getInterestedCount());
+        assertEquals(2, after.getInterests().size());
+        verify(push).notifyUser(eq(idOf(BRUNO)), eq("Você saiu do jogo"), anyString(), any());
+        assertEquals("O organizador retirou você deste jogo",
+                assertThrows(BusinessRuleException.class, () -> join(BRUNO, gameId)).getMessage());
+        // Recusar o jogo não apaga a retirada.
+        decline(BRUNO, gameId);
+        assertThrows(BusinessRuleException.class, () -> join(BRUNO, gameId));
+
+        assertEquals(OpenGameStatus.FULL, join(DUDA, gameId).getStatus());
+        assertEquals(Set.of(idOf(ANA), idOf(CAIO), idOf(DUDA)), confirmedIn(confirm(gameId)));
+    }
+
+    @Test
+    void removingAConfirmedPlayer_reopensTheConfirmedGame() {
+        long gameId = fullGame();
+        confirm(gameId);
+
+        assertEquals(OpenGameStatus.OPEN, remove(ORG, gameId, ANA).getStatus());
+        join(DUDA, gameId);
+        assertEquals(Set.of(idOf(BRUNO), idOf(CAIO), idOf(DUDA)), confirmedIn(confirm(gameId)));
+    }
+
+    @Test
+    void onlyTheOrganizerRemoves_andOnlyWhoIsInAGameThatCanStillChange() {
+        long gameId = futureGame();
+        join(ANA, gameId);
+
+        assertThrows(ForbiddenException.class, () -> remove(BRUNO, gameId, ANA));
+        assertThrows(NotFoundException.class, () -> remove(ORG, gameId, DUDA));
+        cancel(gameId);
+        assertThrows(BusinessRuleException.class, () -> remove(ORG, gameId, ANA));
+        long started = game(Instant.now().minus(Duration.ofMinutes(5)));
+        assertThrows(BusinessRuleException.class, () -> remove(ORG, started, ANA));
+    }
+
+    @Test
+    void aPlayerIsInAtMostTenUpcomingGames() {
+        List<Long> games = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            games.add(futureGame());
+            join(ANA, games.get(i));
+        }
+        long another = futureGame();
+
+        assertThrows(BusinessRuleException.class, () -> join(ANA, another));
+
+        decline(ANA, games.get(0));
+        assertEquals(1, join(ANA, another).getInterestedCount());
     }
 
     @Test

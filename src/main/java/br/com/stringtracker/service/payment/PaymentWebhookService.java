@@ -1,22 +1,24 @@
 package br.com.stringtracker.service.payment;
 
-import br.com.stringtracker.model.schedule.Booking;
-import br.com.stringtracker.model.schedule.Payment;
+import br.com.stringtracker.model.Club;
+import br.com.stringtracker.model.schedule.PaymentEvent;
 import br.com.stringtracker.repository.BookingRepository;
 import br.com.stringtracker.repository.PaymentRepository;
 import br.com.stringtracker.service.BookingService;
 import br.com.stringtracker.service.payment.PaymentGateway.ClubCredentials;
 import br.com.stringtracker.service.payment.PaymentGateway.ProviderPayment;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
-import jakarta.transaction.Transactional;
+
+import java.util.Optional;
 
 /**
  * Processa uma notificação do Mercado Pago já autenticada. O estado do pedido é sempre lido no provedor, nunca
- * do corpo do webhook. O evento é registrado na mesma transação que o efeito: se o processamento falhar, nada
- * fica registrado e a nova entrega do provedor é processada de verdade (BOOK-09).
+ * do corpo do webhook, e sem transação aberta. O evento é registrado na mesma transação que o efeito: se o
+ * processamento falhar, nada fica registrado e a nova entrega do provedor é processada de verdade (BOOK-09).
  */
 @ApplicationScoped
 public class PaymentWebhookService {
@@ -36,19 +38,43 @@ public class PaymentWebhookService {
     @Inject
     BookingService bookingService;
 
-    @Transactional
+    /** Pagamento local do pedido notificado, com o clube carregado para a consulta ao provedor. */
+    private record Notified(long bookingId, Club club) {
+    }
+
     public void handle(String eventId, String providerOrderId) {
-        if (!recordEvent(eventId)) {
+        Optional<Notified> notified = QuarkusTransaction.requiringNew().call(() -> find(eventId, providerOrderId));
+        if (notified.isEmpty()) {
             return;
         }
-        paymentRepository.findBookingIdByProviderPaymentId(providerOrderId).ifPresent(bookingId -> {
+        long bookingId = notified.get().bookingId();
+        ClubCredentials credentials = gateway.refreshIfNeeded(notified.get().club());
+        ProviderPayment remote = gateway.getOrder(credentials, providerOrderId);
+        boolean paidLate = QuarkusTransaction.requiringNew().call(() -> {
+            if (!recordEvent(eventId)) {
+                return false;
+            }
             // A reserva é o lock do agregado; o pagamento só é carregado depois de travá-la.
-            Booking booking = bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
-            Payment payment = paymentRepository.findByBookingId(bookingId).orElseThrow();
-            ClubCredentials credentials = gateway.refreshIfNeeded(booking.getLessonSlot().getClubCoach().getClub());
-            ProviderPayment remote = gateway.getOrder(credentials, providerOrderId);
-            bookingService.applyPaymentStatus(payment, remote.status());
+            bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
+            return bookingService.applyPaymentStatus(paymentRepository.findByBookingId(bookingId).orElseThrow(),
+                    remote.status());
         });
+        if (paidLate) {
+            bookingService.refundLatePayment(bookingId);
+        }
+    }
+
+    /**
+     * Vazio para um evento já processado ou um pedido desconhecido. Este pode ser de um Pix recém-criado, ainda não
+     * gravado: o evento não é registrado, e quem confere o pagamento é a conciliação.
+     */
+    private Optional<Notified> find(String eventId, String providerOrderId) {
+        if (entityManager.find(PaymentEvent.class, eventId) != null) {
+            return Optional.empty();
+        }
+        return paymentRepository.findBookingIdByProviderPaymentId(providerOrderId)
+                .map(bookingRepository::findById)
+                .map(booking -> new Notified(booking.getId(), booking.loadClub()));
     }
 
     /** Grava o id do evento; falso se ele já tinha sido recebido (a chave primária decide, mesmo com entregas simultâneas). */

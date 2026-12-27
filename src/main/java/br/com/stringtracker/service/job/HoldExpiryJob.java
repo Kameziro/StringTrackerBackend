@@ -30,7 +30,7 @@ public class HoldExpiryJob {
         expireDue();
     }
 
-    /** Cada reserva numa transação própria: uma que falha não impede as outras. Devolve quantas examinou. */
+    /** Cada reserva em separado: uma que falha não impede as outras. Devolve quantas examinou. */
     public int expireDue() {
         List<Long> due = bookingRepository.listExpiredHoldIds(clock.instant());
         for (long bookingId : due) {

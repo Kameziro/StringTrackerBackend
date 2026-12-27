@@ -14,6 +14,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
@@ -120,5 +121,20 @@ class AuthResourceTest {
                 .statusCode(204);
 
         verify(authService).logout("refresh-token");
+    }
+
+    @Test
+    void oversizedCredentialsAndTokens_return400BeforeReachingTheIdentityProvider() {
+        String huge = "a".repeat(20_000);
+
+        given().contentType(ContentType.JSON).body("{\"username\":\"%s\",\"password\":\"x\"}".formatted(huge))
+                .when().post("/api/auth/login").then().statusCode(400);
+        given().contentType(ContentType.JSON).body("{\"username\":\"x\",\"password\":\"%s\"}".formatted(huge))
+                .when().post("/api/auth/login").then().statusCode(400);
+        for (String path : new String[]{"/api/auth/refresh", "/api/auth/logout"}) {
+            given().contentType(ContentType.JSON).body("{\"refreshToken\":\"%s\"}".formatted(huge))
+                    .when().post(path).then().statusCode(400);
+        }
+        verifyNoInteractions(authService);
     }
 }

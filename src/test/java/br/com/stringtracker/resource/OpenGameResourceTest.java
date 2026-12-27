@@ -117,4 +117,28 @@ class OpenGameResourceTest {
                 .then().statusCode(200)
                 .body("id", not(hasItem(id)));
     }
+
+    @Test
+    @TestSecurity(user = "kc-match-line-break")
+    @JwtSecurity(claims = {
+            @Claim(key = "sub", value = "kc-match-line-break"),
+            @Claim(key = "email", value = "line.break@example.com"),
+            @Claim(key = "name", value = "Organizador")
+    })
+    void lineBreakInThePlace_returns400() {
+        given()
+                .contentType(ContentType.JSON)
+                .body(new UpdateProfileRequest("Organizador", 5, 5565L, false))
+                .when().put("/api/me/profile")
+                .then().statusCode(200);
+        Instant start = Instant.now().plus(2, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"place":"Quadra\\nBcc: x","startsAt":"%s","endsAt":"%s","category":5,"capacity":4}
+                        """.formatted(start, start.plus(2, ChronoUnit.HOURS)))
+                .when().post("/api/games")
+                .then().statusCode(400);
+    }
 }

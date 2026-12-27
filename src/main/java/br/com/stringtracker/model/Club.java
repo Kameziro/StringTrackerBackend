@@ -11,9 +11,12 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
+// Grava só as colunas alteradas: uma edição do perfil não desfaz o que mudou em outra coluna nesse meio-tempo.
+@DynamicUpdate
 @Entity
 @Table(name = "clubs")
 @Getter

@@ -12,7 +12,8 @@ import java.util.List;
 
 /**
  * Busca de aluno com conta para a reserva manual (MANUAL-02), por nome (parte do nome) ou por e-mail (exato).
- * Só admin do clube ou professor consultam, e o e-mail não aparece inteiro nos resultados.
+ * Só admin do clube ou professor consultam, e o e-mail não aparece inteiro nos resultados. Conta com a confirmação do
+ * e-mail pendente só aparece pelo nome: qualquer um pode ter digitado aquele endereço no cadastro.
  */
 @ApplicationScoped
 public class StudentSearchService {
@@ -34,7 +35,7 @@ public class StudentSearchService {
 
     @Transactional
     public List<StudentSummaryResponse> searchForCoach(String query) {
-        access.requireCurrentCoach();
+        access.requireLinkedCoach();
         return search(query);
     }
 
@@ -44,7 +45,7 @@ public class StudentSearchService {
             throw new BadRequestException("Digite ao menos 3 letras para buscar");
         }
         List<User> users = text.contains("@")
-                ? userRepository.findActiveByEmailIgnoreCase(text).stream().toList()
+                ? userRepository.findActiveByEmailIgnoreCase(text).stream().filter(User::isFindableByEmail).toList()
                 : userRepository.searchActiveByName(text, LIMIT);
         return users.stream().map(StudentSummaryResponse::from).toList();
     }

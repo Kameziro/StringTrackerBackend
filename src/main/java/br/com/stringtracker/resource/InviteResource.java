@@ -19,7 +19,7 @@ import jakarta.ws.rs.core.Response;
 
 /**
  * Consulta é pública: o token (256 bits) já é a credencial e a tela de aceite precisa mostrar
- * o clube antes do login. Aceitar exige usuário logado.
+ * o clube antes do login. Aceitar exige usuário logado com o e-mail convidado.
  */
 @Path("/api/invites")
 @Produces(MediaType.APPLICATION_JSON)

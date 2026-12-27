@@ -10,9 +10,12 @@ import jakarta.persistence.UniqueConstraint;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
+// Grava só as colunas alteradas: uma edição do perfil não desfaz o que mudou em outra coluna nesse meio-tempo.
+@DynamicUpdate
 @Entity
 @Table(name = "users", uniqueConstraints = {
         @UniqueConstraint(name = "uk_users_keycloak_id", columnNames = "keycloak_id"),
@@ -46,11 +49,28 @@ public class User extends BaseEntity {
     @Column(name = "available_today_at")
     private Instant availableTodayAt;
 
-    /** Caminho da foto na API: /api/media/users/{id}/avatar.ext?v=... */
+    /** Caminho da foto na API: /api/media/users/{id}/avatar/{uuid}.ext?v=... */
     @Column(name = "avatar_url", length = 512)
     private String avatarUrl;
 
     /** Administrador da plataforma (cadastra clubes). Definido direto no banco. */
     @Column(name = "platform_admin", nullable = false)
     private boolean platformAdmin;
+
+    /** Quando o dono do endereço confirmou o e-mail. O emailVerified do Keycloak não é usado. */
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
+    /** Falso só nas contas criadas antes de a confirmação existir. */
+    @Column(name = "email_verification_required", nullable = false)
+    private boolean emailVerificationRequired = true;
+
+    public boolean isEmailVerified() {
+        return emailVerifiedAt != null;
+    }
+
+    /** O e-mail serve para encontrar a conta: confirmado, ou de uma conta anterior à confirmação. */
+    public boolean isFindableByEmail() {
+        return isEmailVerified() || !emailVerificationRequired;
+    }
 }

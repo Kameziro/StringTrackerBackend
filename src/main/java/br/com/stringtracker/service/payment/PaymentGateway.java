@@ -10,6 +10,9 @@ import java.time.Duration;
  * valem na conta do clube, com o token OAuth dele, e falham com
  * {@link br.com.stringtracker.service.PaymentProviderUnavailableException} quando o provedor não responde
  * ou com {@link br.com.stringtracker.service.PaymentProviderException} quando ele recusa.
+ *
+ * <p>Fora {@link #requireConnected}, todas esperam a rede: chame-as sem transação aberta, para um provedor lento não
+ * prender conexões e linhas do banco.
  */
 public interface PaymentGateway {
 
@@ -17,7 +20,10 @@ public interface PaymentGateway {
     record ClubCredentials(String accessToken) {
     }
 
-    /** Cobrança Pix criada; {@code providerOrderId} é o id do pedido no provedor. */
+    /**
+     * Cobrança Pix criada; {@code providerOrderId} é o id do pedido no provedor. Sem {@code qrCode} o pedido existe,
+     * mas o aluno não tem como pagá-lo: quem chama precisa encerrá-lo.
+     */
     record PixCharge(String providerOrderId, String qrCode, String qrCodeBase64, String ticketUrl) {
     }
 
@@ -37,6 +43,9 @@ public interface PaymentGateway {
 
     /** Invalida o Pix ainda não pago. */
     void cancel(ClubCredentials credentials, String providerOrderId, String idempotencyKey);
+
+    /** 422 se o clube não tem conta conectada. Não fala com o provedor. */
+    void requireConnected(Club club);
 
     /** Credenciais do clube, renovando o token OAuth antes de ele vencer; 422 se o clube não tem conta conectada. */
     ClubCredentials refreshIfNeeded(Club club);

@@ -1,7 +1,9 @@
 package br.com.stringtracker.resource;
 
 import br.com.stringtracker.model.Club;
+import br.com.stringtracker.model.Coach;
 import br.com.stringtracker.model.User;
+import br.com.stringtracker.repository.UserRepository;
 import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +14,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -24,10 +27,14 @@ class StudentSearchResourceTest {
 
     private static final String ADMIN = "kc-search-admin";
     private static final String COACH = "kc-search-coach";
+    private static final String FORMER_COACH = "kc-search-former-coach";
     private static final String COMMON = "kc-search-common";
 
     @Inject
     ScheduleFixtures fixtures;
+
+    @Inject
+    UserRepository userRepository;
 
     private long clubId;
     private long targetId;
@@ -39,7 +46,12 @@ class StudentSearchResourceTest {
         QuarkusTransaction.requiringNew().run(() -> {
             Club club = fixtures.club("Busca Clube");
             fixtures.admin(club, fixtures.user(ADMIN));
-            fixtures.coach(fixtures.user(COACH));
+            fixtures.link(club, fixtures.coach(fixtures.user(COACH)), null, null);
+            Coach former = fixtures.coach(fixtures.user(FORMER_COACH));
+            fixtures.link(club, former, null, null).markExcluded();
+            Club closed = fixtures.club("Busca Clube Fechado");
+            fixtures.link(closed, former, null, null);
+            closed.markExcluded();
             fixtures.user(COMMON);
             clubId = club.getId();
             String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -48,6 +60,7 @@ class StudentSearchResourceTest {
             User target = fixtures.user("kc-search-target-" + suffix);
             target.setName(targetName);
             target.setEmail(targetEmail);
+            target.setEmailVerifiedAt(Instant.now());
             targetId = target.getId();
         });
     }
@@ -79,6 +92,26 @@ class StudentSearchResourceTest {
     @Test
     @TestSecurity(user = ADMIN)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
+    void accountWithTheEmailUnconfirmed_isFoundByNameOnly_unlessItIsOlderThanTheConfirmation() {
+        updateTarget(true);
+        given().queryParam("q", targetEmail).when().get(adminUrl())
+                .then().statusCode(200).body("$", hasSize(0));
+        given().queryParam("q", targetName).when().get(adminUrl())
+                .then().statusCode(200).body("id", contains((int) targetId)).body("[0].emailVerified", equalTo(false));
+
+        updateTarget(false);
+        given().queryParam("q", targetEmail).when().get(adminUrl())
+                .then().statusCode(200).body("id", contains((int) targetId)).body("[0].emailVerified", equalTo(false));
+    }
+
+    private void updateTarget(boolean confirmationRequired) {
+        QuarkusTransaction.requiringNew().run(() -> userRepository.update(
+                "emailVerifiedAt = null, emailVerificationRequired = ?1 where id = ?2", confirmationRequired, targetId));
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
     void likeWildcardsAreTakenLiterally_andShortOrMissingQueriesReturn400() {
         given().queryParam("q", "Zef%vel").when().get(adminUrl())
                 .then().statusCode(200).body("$", hasSize(0));
@@ -93,6 +126,14 @@ class StudentSearchResourceTest {
     void coachCanSearchToo() {
         given().queryParam("q", targetName).when().get("/api/coach/me/students")
                 .then().statusCode(200).body("id", contains((int) targetId));
+    }
+
+    @Test
+    @TestSecurity(user = FORMER_COACH)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = FORMER_COACH)})
+    void aCoachWithoutAnActiveLinkToAnActiveClub_gets403() {
+        given().queryParam("q", targetName).when().get("/api/coach/me/students").then().statusCode(403);
+        given().when().get("/api/coach/me").then().statusCode(200).body("clubs", hasSize(0));
     }
 
     @Test

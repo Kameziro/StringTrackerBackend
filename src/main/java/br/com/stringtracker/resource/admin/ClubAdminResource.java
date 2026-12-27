@@ -114,4 +114,11 @@ public class ClubAdminResource {
                 .entity(clubAdminService.inviteCoach(clubId, request.email()))
                 .build();
     }
+
+    @DELETE
+    @Path("/invites/{inviteId}")
+    public Response cancelInvite(@PathParam("clubId") long clubId, @PathParam("inviteId") long inviteId) {
+        clubAdminService.cancelInvite(clubId, inviteId);
+        return Response.noContent().build();
+    }
 }

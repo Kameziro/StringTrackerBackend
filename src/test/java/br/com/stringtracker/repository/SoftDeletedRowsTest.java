@@ -131,7 +131,7 @@ class SoftDeletedRowsTest {
         persist(creator, stays, left, group, deletedGroup, staysMembership, leftMembership, membershipOfDeletedGroup);
         softDelete(deletedGroup, leftMembership);
 
-        List<Long> listed = ids(playerGroupRepository.listAllOrdered());
+        List<Long> listed = ids(playerGroupRepository.listOrdered(0, 1000));
         assertTrue(listed.contains(group.getId()));
         assertFalse(listed.contains(deletedGroup.getId()));
         assertTrue(playerGroupRepository.findByNameIgnoreCase(deletedGroup.getName()).isEmpty());
@@ -145,11 +145,11 @@ class SoftDeletedRowsTest {
         assertEquals(1, groupMemberRepository.countByGroup(group));
         assertEquals(List.of(stays.getId()), groupMemberRepository.findMemberUserIds(group));
 
-        List<Long> groupsOfStays = groupMemberRepository.findByUser(stays).stream()
+        List<Long> groupsOfStays = groupMemberRepository.findByUser(stays, 0, 100).stream()
                 .map(m -> m.getGroup().getId())
                 .toList();
         assertEquals(List.of(group.getId()), groupsOfStays);
-        assertTrue(groupMemberRepository.findByUser(left).isEmpty());
+        assertTrue(groupMemberRepository.findByUser(left, 0, 100).isEmpty());
     }
 
     @Test
@@ -169,17 +169,17 @@ class SoftDeletedRowsTest {
                 open, deleted, groupGame, withdrawnInterest, activeInterest);
         softDelete(deleted, withdrawnMembership, withdrawnInterest);
 
-        List<Long> visible = ids(openGameRepository.findOpenVisibleTo(withdrawn, 6, CITY_ID, Instant.now()));
+        List<Long> visible = ids(openGameRepository.findOpenVisibleTo(withdrawn, 6, CITY_ID, Instant.now(), 0, 100));
         assertTrue(visible.contains(open.getId()));
         assertFalse(visible.contains(deleted.getId()));
         assertFalse(visible.contains(groupGame.getId()));
 
-        List<Long> organized = ids(openGameRepository.findForUser(organizer));
+        List<Long> organized = ids(openGameRepository.findForUser(organizer, 0, 100));
         assertTrue(organized.contains(open.getId()));
         assertFalse(organized.contains(deleted.getId()));
-        assertEquals(List.of(), ids(openGameRepository.findForUser(withdrawn)));
-        assertEquals(List.of(open.getId()), ids(openGameRepository.findForUser(interested)));
-        assertThrows(NotFoundException.class, () -> openGameService.get(deleted.getId()));
+        assertEquals(List.of(), ids(openGameRepository.findForUser(withdrawn, 0, 100)));
+        assertEquals(List.of(open.getId()), ids(openGameRepository.findForUser(interested, 0, 100)));
+        assertThrows(NotFoundException.class, () -> openGameService.get(organizer, deleted.getId()));
 
         assertTrue(gameInterestRepository.findByGameAndUser(open, withdrawn).isEmpty());
         assertEquals(List.of(activeInterest.getId()), ids(gameInterestRepository.findByGame(open)));
@@ -204,6 +204,21 @@ class SoftDeletedRowsTest {
     }
 
     @Test
+    void deactivatedAccounts_receiveNoPush() {
+        User stays = newUser(5);
+        User deactivated = newUser(5);
+        PlayerGroup group = PlayerGroup.create(unique("group"), stays);
+        DeviceToken staysToken = DeviceToken.create(stays, unique("ExponentPushToken"), "ios");
+        persist(stays, deactivated, group, GroupMember.create(group, stays), GroupMember.create(group, deactivated),
+                staysToken, DeviceToken.create(deactivated, unique("ExponentPushToken"), "ios"));
+        softDelete(deactivated);
+
+        assertEquals(List.of(stays.getId()), groupMemberRepository.findMemberUserIds(group));
+        assertEquals(List.of(staysToken.getId()),
+                ids(deviceTokenRepository.findByUserIds(List.of(stays.getId(), deactivated.getId()))));
+    }
+
+    @Test
     void namesOfDeletedClubsAndGroups_canBeReused() {
         User user = newUser(4);
         Club deletedClub = Club.create(unique("club"));
@@ -211,8 +226,8 @@ class SoftDeletedRowsTest {
         persist(user, deletedClub, deletedGroup);
         softDelete(deletedClub, deletedGroup);
 
-        Club recreatedClub = QuarkusTransaction.requiringNew()
-                .call(() -> clubRepository.findOrCreateByName(deletedClub.getName()));
+        Club recreatedClub = Club.create(deletedClub.getName());
+        persist(recreatedClub);
         assertNotEquals(deletedClub.getId(), recreatedClub.getId());
 
         Long recreatedGroupId = groupService.create(user, new CreateGroupRequest(deletedGroup.getName())).getId();

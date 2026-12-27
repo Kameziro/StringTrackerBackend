@@ -7,6 +7,7 @@ import br.com.stringtracker.dto.LessonSlotOption;
 import br.com.stringtracker.model.City;
 import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.ClubCoach;
+import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.ClubCoachRepository;
 import br.com.stringtracker.repository.ClubPhotoRepository;
 import br.com.stringtracker.repository.ClubRepository;
@@ -56,7 +57,8 @@ public class LessonDiscoveryService {
     /** Clubes da cidade pedida, ou da cidade do perfil do aluno se {@code cityId} for nulo, com horário livre. */
     @Transactional
     public List<LessonClubSummaryResponse> listClubs(Long cityId) {
-        long city = cityId != null ? cityId : cityOfProfile();
+        User user = currentUserService.requireCurrentUser();
+        long city = cityId != null ? cityId : cityOf(user);
         return lessonSlotRepository.listBookableClubsOfCity(city, bookableFrom()).stream()
                 .map(entry -> LessonClubSummaryResponse.from(entry.club(), entry.nextFreeAt(), storage))
                 .toList();
@@ -108,8 +110,8 @@ public class LessonDiscoveryService {
         return clock.instant().plus(BookingService.BOOKING_CLOSES_BEFORE_START);
     }
 
-    private long cityOfProfile() {
-        City city = currentUserService.requireCurrentUser().getCity();
+    private static long cityOf(User user) {
+        City city = user.getCity();
         if (city == null) {
             throw new BadRequestException("Informe a cidade");
         }

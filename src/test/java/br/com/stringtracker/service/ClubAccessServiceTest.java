@@ -66,8 +66,8 @@ class ClubAccessServiceTest {
             User formerAdmin = user(FORMER_ADMIN);
             User formerCoach = user(FORMER_COACH);
 
-            Club clubA = clubRepository.findOrCreateByName("Acesso Clube A");
-            Club clubB = clubRepository.findOrCreateByName("Acesso Clube B");
+            Club clubA = club("Acesso Clube A");
+            Club clubB = club("Acesso Clube B");
             clubAId = clubA.getId();
             clubBId = clubB.getId();
 
@@ -95,6 +95,14 @@ class ClubAccessServiceTest {
                         return created;
                     });
             formerCoachId = former.getId();
+        });
+    }
+
+    private Club club(String name) {
+        return clubRepository.findByNameIgnoreCase(name).orElseGet(() -> {
+            Club club = Club.create(name);
+            clubRepository.persist(club);
+            return club;
         });
     }
 
@@ -206,5 +214,6 @@ class ClubAccessServiceTest {
     @JwtSecurity(claims = {@Claim(key = "sub", value = FORMER_COACH)})
     void coach_whoseProfileWasDeactivated_isDenied() {
         assertThrows(ForbiddenException.class, () -> access.requireCoach(formerCoachId));
+        assertThrows(ForbiddenException.class, () -> access.requireCurrentCoach());
     }
 }

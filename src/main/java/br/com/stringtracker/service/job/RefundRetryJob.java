@@ -33,7 +33,7 @@ public class RefundRetryJob {
         retryDue();
     }
 
-    /** Cada reembolso numa transação própria: um que falha não impede os outros. Devolve quantos tentou. */
+    /** Cada reembolso em separado: um que falha não impede os outros. Devolve quantos tentou. */
     public int retryDue() {
         List<Long> due = paymentRepository.listIdsWithRefundDue(clock.instant());
         for (long paymentId : due) {

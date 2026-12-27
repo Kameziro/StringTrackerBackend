@@ -5,6 +5,7 @@ import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.schedule.Booking;
 import br.com.stringtracker.model.schedule.BookingStatus;
 import br.com.stringtracker.model.schedule.LessonSlot;
+import br.com.stringtracker.model.schedule.Payment;
 import br.com.stringtracker.model.schedule.PaymentStatus;
 import br.com.stringtracker.model.schedule.RefundStatus;
 import br.com.stringtracker.repository.BookingRepository;
@@ -136,10 +137,13 @@ class LessonNotifierTest {
     }
 
     private void applyPayment(long bookingId, PaymentStatus remote) {
-        QuarkusTransaction.requiringNew().run(() -> {
+        boolean paidLate = QuarkusTransaction.requiringNew().call(() -> {
             bookingRepository.findById(bookingId, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
-            bookingService.applyPaymentStatus(paymentRepository.findByBookingId(bookingId).orElseThrow(), remote);
+            return bookingService.applyPaymentStatus(paymentRepository.findByBookingId(bookingId).orElseThrow(), remote);
         });
+        if (paidLate) {
+            bookingService.refundLatePayment(bookingId);
+        }
     }
 
     private String coachName() {
@@ -416,10 +420,12 @@ class LessonNotifierTest {
             Booking booking = bookingRepository.findById(bookingId);
             booking.setRefundStatus(RefundStatus.PENDING);
             booking.setRefundAmountCents(9000L);
-            return paymentRepository.findByBookingId(bookingId).orElseThrow().getId();
+            Payment payment = paymentRepository.findByBookingId(bookingId).orElseThrow();
+            payment.setNextRefundAt(NOW);
+            return payment.getId();
         });
 
-        QuarkusTransaction.requiringNew().run(() -> refundService.retry(paymentId));
+        refundService.retry(paymentId);
 
         verify(push).notifyUser(studentId, "Reembolso concluído",
                 "O valor de R$ 90,00 da aula de " + WHEN + " foi devolvido.", data("lesson_refunded", bookingId));

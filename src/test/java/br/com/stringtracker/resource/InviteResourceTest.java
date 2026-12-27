@@ -5,12 +5,14 @@ import br.com.stringtracker.model.Invite;
 import br.com.stringtracker.model.InviteKind;
 import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.InviteRepository;
+import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.security.TestSecurity;
 import io.quarkus.test.security.jwt.Claim;
 import io.quarkus.test.security.jwt.JwtSecurity;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -34,6 +36,14 @@ class InviteResourceTest {
 
     @Inject
     InviteRepository inviteRepository;
+
+    @Inject
+    ScheduleFixtures fixtures;
+
+    @BeforeEach
+    void seedGuest() {
+        QuarkusTransaction.requiringNew().run(() -> fixtures.user(GUEST).setEmail("guest.invite.res@example.com"));
+    }
 
     @Test
     void get_validToken_returnsTheClubWithoutLogin() {
@@ -152,7 +162,7 @@ class InviteResourceTest {
     private String seedInvite(InviteKind kind, Club club, Instant expiresAt) {
         String token = "tok-" + UUID.randomUUID();
         QuarkusTransaction.requiringNew().run(() -> inviteRepository.persist(
-                Invite.create(sha256Hex(token), "invited@example.com", kind, club, null, expiresAt)));
+                Invite.create(sha256Hex(token), "guest.invite.res@example.com", kind, club, null, expiresAt)));
         return token;
     }
 

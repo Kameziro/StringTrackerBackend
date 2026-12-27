@@ -39,6 +39,7 @@ class LessonDiscoveryResourceTest {
 
     private static final String STUDENT = "kc-discover-student";
     private static final String NO_CITY = "kc-discover-no-city";
+    private static final String DEACTIVATED = "kc-discover-deactivated";
     private static final Instant NOW = Instant.parse("2026-10-05T12:00:00Z");
 
     /** Cada teste usa a própria cidade semeada, para os clubes dos outros testes não entrarem na lista. */
@@ -219,6 +220,16 @@ class LessonDiscoveryResourceTest {
                     .body("code", equalTo("LINK_UNAVAILABLE"))
                     .body("message", equalTo("Este link não está mais disponível"));
         }
+    }
+
+    @Test
+    @TestSecurity(user = DEACTIVATED)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = DEACTIVATED)})
+    void deactivatedAccount_isRefused() {
+        QuarkusTransaction.requiringNew().run(() -> fixtures.user(DEACTIVATED).setActive(false));
+
+        given().when().get("/api/lessons/clubs?cityId=" + city).then().statusCode(403);
+        given().when().get("/api/clubs").then().statusCode(403);
     }
 
     @Test

@@ -2,6 +2,7 @@ package br.com.stringtracker.resource;
 
 import br.com.stringtracker.client.KeycloakAdminClient;
 import br.com.stringtracker.client.KeycloakTokenClient;
+import br.com.stringtracker.dto.LoginResponse;
 import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.Invite;
 import br.com.stringtracker.model.InviteKind;
@@ -12,6 +13,7 @@ import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.CoachRepository;
 import br.com.stringtracker.repository.InviteRepository;
 import br.com.stringtracker.repository.UserRepository;
+import br.com.stringtracker.service.AuthService;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusMock;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,6 +21,7 @@ import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.ProcessingException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.rest.client.inject.RestClient;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,6 +37,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -47,6 +51,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -102,6 +107,27 @@ class InviteRegisterResourceTest {
                         fakeJwt(keycloakId), 300, "refresh-token", 1800, "Bearer"));
         QuarkusMock.installMockForType(admin, KeycloakAdminClient.class, RestClient.LITERAL);
         QuarkusMock.installMockForType(tokens, KeycloakTokenClient.class, RestClient.LITERAL);
+    }
+
+    @Test
+    void register_callsTheIdentityProviderWithoutAnOpenTransaction() {
+        AtomicBoolean insideTransaction = new AtomicBoolean();
+        when(admin.createUser(anyString(), anyString(), any())).thenAnswer(call -> {
+            insideTransaction.compareAndSet(false, QuarkusTransaction.isActive());
+            return Response.created(java.net.URI.create("http://kc/users/" + keycloakId)).build();
+        });
+        when(tokens.passwordGrant(anyString(), anyString(), anyString(), anyString())).thenAnswer(call -> {
+            insideTransaction.compareAndSet(false, QuarkusTransaction.isActive());
+            return new KeycloakTokenClient.TokenResponse(fakeJwt(keycloakId), 300, "refresh-token", 1800, "Bearer");
+        });
+        String token = seedInvite(unique("sem.transacao") + "@example.com", InviteKind.COACH, newClub(),
+                Instant.now().plus(Duration.ofDays(1)));
+
+        register(token, """
+                {"name":"Marta Professora","password":"segredo1","cityId":1}
+                """).statusCode(201);
+
+        assertFalse(insideTransaction.get());
     }
 
     @Test
@@ -252,6 +278,69 @@ class InviteRegisterResourceTest {
             User user = userRepository.findByKeycloakId(keycloakId).orElseThrow();
             assertTrue(clubAdminRepository.isAdmin(club.getId(), user.getId()));
         });
+    }
+
+    @Test
+    void register_inviteCancelledDuringTheAccountCreation_isRefused_andTheSamePasswordFinishesItLater() {
+        String email = unique("retoma.depois") + "@example.com";
+        Club club = newClub();
+        String token = seedInvite(email, InviteKind.CLUB_ADMIN, club, Instant.now().plus(Duration.ofDays(1)));
+        String body = """
+                {"name":"Marta Admin","password":"segredo1","cityId":1}
+                """;
+        when(admin.createUser(anyString(), anyString(), any())).thenAnswer(call -> {
+            setInviteActive(token, false);
+            return Response.created(java.net.URI.create("http://kc/users/" + keycloakId)).build();
+        });
+
+        register(token, body).statusCode(404);
+        setInviteActive(token, true);
+        assertPending(token);
+        doAnswer(call -> Response.status(409).build()).when(admin).createUser(anyString(), anyString(), any());
+
+        when(tokens.passwordGrant(anyString(), anyString(), anyString(), eq("senha-errada")))
+                .thenThrow(new WebApplicationException(401));
+        register(token, body.replace("segredo1", "senha-errada")).statusCode(409);
+        assertPending(token);
+
+        register(token, body).statusCode(201).body("accessToken", notNullValue());
+        QuarkusTransaction.requiringNew().run(() -> {
+            User user = userRepository.findByKeycloakId(keycloakId).orElseThrow();
+            assertTrue(clubAdminRepository.isAdmin(club.getId(), user.getId()));
+        });
+    }
+
+    @Test
+    void register_createsTheAccountOutsideAnyTransaction() {
+        String email = unique("sem.transacao") + "@example.com";
+        Club club = newClub();
+        String token = seedInvite(email, InviteKind.COACH, club, Instant.now().plus(Duration.ofDays(1)));
+        User user = QuarkusTransaction.requiringNew().call(() -> {
+            User created = new User();
+            created.setKeycloakId(keycloakId);
+            created.setEmail(email);
+            created.setName("Ana Professora");
+            userRepository.persist(created);
+            return created;
+        });
+        AtomicBoolean insideTransaction = new AtomicBoolean(true);
+        AuthService auth = mock(AuthService.class);
+        when(auth.registerInvitee(anyString(), anyString(), anyString(), any(), any())).thenAnswer(call -> {
+            insideTransaction.set(QuarkusTransaction.isActive());
+            return new AuthService.Registration(LoginResponse.bearer(fakeJwt(keycloakId), 300, "refresh", 1800), user);
+        });
+        QuarkusMock.installMockForType(auth, AuthService.class);
+
+        register(token, """
+                {"name":"Ana Professora","password":"segredo1","cityId":1}
+                """).statusCode(201);
+
+        assertFalse(insideTransaction.get());
+    }
+
+    private void setInviteActive(String token, boolean active) {
+        QuarkusTransaction.requiringNew().run(() ->
+                inviteRepository.update("active = ?1 where tokenHash = ?2", active, sha256Hex(token)));
     }
 
     @Test

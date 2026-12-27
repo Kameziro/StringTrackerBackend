@@ -84,12 +84,15 @@ public class LessonSlotRepository implements PanacheRepository<LessonSlot> {
         getEntityManager().lock(coach, LockModeType.PESSIMISTIC_WRITE);
     }
 
-    /** Horários do professor, em todos os clubes, que começam entre {@code from} (inclusive) e {@code until} (exclusivo), sem os removidos. */
+    /**
+     * Horários do professor, em todos os clubes onde ele ainda atende, que começam entre {@code from} (inclusive) e
+     * {@code until} (exclusivo), sem os removidos. Clube desativado não some: as aulas já marcadas continuam valendo.
+     */
     public List<LessonSlot> listOfCoach(long coachId, Instant from, Instant until) {
         return getEntityManager().createQuery("""
                         select s from LessonSlot s join fetch s.clubCoach cc join fetch cc.club
                         where s.coach.id = :coachId and s.startsAt >= :from and s.startsAt < :until
-                          and s.status <> :removed and s.active = true
+                          and s.status <> :removed and s.active = true and cc.active = true
                         order by s.startsAt, s.id
                         """, LessonSlot.class)
                 .setParameter("coachId", coachId)
@@ -153,6 +156,27 @@ public class LessonSlotRepository implements PanacheRepository<LessonSlot> {
                 .getResultList();
     }
 
+    /** Trava, por id, os horários do bloco que ainda não começaram: quem estava reservando um deles termina antes. */
+    public void lockUpcomingOfBlock(long blockId, Instant now) {
+        getEntityManager().createQuery("""
+                        select s from LessonSlot s
+                        where s.scheduleBlock.id = :blockId and s.startsAt > :now
+                          and s.status <> :removed and s.active = true
+                        order by s.id
+                        """, LessonSlot.class)
+                .setParameter("blockId", blockId)
+                .setParameter("now", now)
+                .setParameter("removed", LessonSlotStatus.REMOVED)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getResultList();
+    }
+
+    /** Horários do professor, em qualquer clube, que ocupam algum momento entre {@code from} e {@code until}. */
+    public List<LessonSlot> listOccupying(long coachId, Instant from, Instant until) {
+        return list("coach.id = ?1 and startsAt < ?3 and endsAt > ?2 and status <> ?4",
+                coachId, from, until, LessonSlotStatus.REMOVED);
+    }
+
     /** Inícios dos horários do bloco entre {@code from} (inclusive) e {@code until} (exclusivo), em qualquer status. */
     public Set<Instant> startsAtOfBlock(long blockId, Instant from, Instant until) {
         return new HashSet<>(getEntityManager().createQuery("""
@@ -167,7 +191,8 @@ public class LessonSlotRepository implements PanacheRepository<LessonSlot> {
 
     /**
      * Marca como removidos os horários do bloco que ainda não começaram e não têm reserva ativa
-     * (segurada ou confirmada). Devolve quantos foram removidos.
+     * (segurada ou confirmada). Devolve quantos foram removidos. Trave-os antes com {@link #lockUpcomingOfBlock}: o
+     * update só enxerga uma reserva simultânea se começar depois do commit dela.
      */
     public int removeFutureWithoutBooking(long blockId, Instant now) {
         return getEntityManager().createQuery("""

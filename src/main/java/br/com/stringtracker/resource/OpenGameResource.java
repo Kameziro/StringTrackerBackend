@@ -8,7 +8,11 @@ import br.com.stringtracker.service.OpenGameService;
 import io.quarkus.security.Authenticated;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -33,12 +37,16 @@ public class OpenGameResource {
     OpenGameService openGameService;
 
     @GET
-    public List<OpenGameResponse> list(@QueryParam("mine") boolean mine) {
+    public List<OpenGameResponse> list(
+            @QueryParam("mine") boolean mine,
+            @QueryParam("page") @DefaultValue("0") @Min(0) @Max(100_000) int page,
+            @QueryParam("size") @DefaultValue("100") @Min(1) @Max(100) int size
+    ) {
         User user = currentUserService.requireCurrentUser();
         if (mine) {
-            return openGameService.listMine(user);
+            return openGameService.listMine(user, page, size);
         }
-        return openGameService.listOpenVisibleTo(user);
+        return openGameService.listOpenVisibleTo(user, page, size);
     }
 
     @POST
@@ -50,7 +58,7 @@ public class OpenGameResource {
     @GET
     @Path("/{id}")
     public OpenGameResponse get(@PathParam("id") Long id) {
-        return openGameService.get(id);
+        return openGameService.get(currentUserService.requireCurrentUser(), id);
     }
 
     @POST
@@ -64,6 +72,13 @@ public class OpenGameResource {
     @Consumes(MediaType.WILDCARD)
     public OpenGameResponse decline(@PathParam("id") Long id) {
         return openGameService.decline(currentUserService.requireCurrentUser(), id);
+    }
+
+    @DELETE
+    @Path("/{id}/players/{userId}")
+    @Consumes(MediaType.WILDCARD)
+    public OpenGameResponse removePlayer(@PathParam("id") Long id, @PathParam("userId") Long userId) {
+        return openGameService.removePlayer(currentUserService.requireCurrentUser(), id, userId);
     }
 
     @POST

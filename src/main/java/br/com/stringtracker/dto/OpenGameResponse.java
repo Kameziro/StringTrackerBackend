@@ -49,24 +49,20 @@ public class OpenGameResponse {
         }
     }
 
-    /** Quem recusou ou saiu do jogo não aparece: a lista mostra só quem está (interessado ou confirmado). */
+    /** Quem recusou, saiu ou foi retirado do jogo não aparece: a lista mostra só quem está (interessado ou confirmado). */
     public static OpenGameResponse from(OpenGame game, List<GameInterest> interests) {
         List<InterestResponse> interestResponses = interests.stream()
-                .filter(i -> i.getStatus() != GameInterestStatus.DECLINED)
+                .filter(i -> i.getStatus().isIn())
                 .map(InterestResponse::from)
                 .toList();
-        long interested = interests.stream()
-                .filter(i -> i.getStatus() == GameInterestStatus.INTERESTED
-                        || i.getStatus() == GameInterestStatus.CONFIRMED)
-                .count();
         Long groupId = game.getGroup() != null ? game.getGroup().getId() : null;
         String groupName = game.getGroup() != null ? game.getGroup().getName() : null;
         return new OpenGameResponse(
                 game.getId(),
                 game.getOrganizer().getId(),
                 game.getOrganizer().getName(),
-                game.getClub().getId(),
-                game.getClub().getName(),
+                game.getClub() != null ? game.getClub().getId() : null,
+                game.placeName(),
                 groupId,
                 groupName,
                 game.getStartsAt(),
@@ -74,7 +70,7 @@ public class OpenGameResponse {
                 game.getCategory(),
                 game.getCapacity(),
                 game.getStatus(),
-                (int) interested,
+                interestResponses.size(),
                 interestResponses
         );
     }

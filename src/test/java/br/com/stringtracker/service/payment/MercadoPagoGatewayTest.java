@@ -153,11 +153,11 @@ class MercadoPagoGatewayTest {
     }
 
     @Test
-    void createPix_withoutQrCodeInTheResponse_isAProviderError() {
+    void createPix_withoutQrCodeInTheResponse_stillReturnsTheOrderId() {
         when(client.createOrder(anyString(), anyString(), any()))
                 .thenReturn(new Order("ORD1", "action_required", "waiting_transfer", null));
 
-        assertThrows(PaymentProviderException.class, () -> createPix(9000));
+        assertEquals(new PixCharge("ORD1", null, null, null), createPix(9000));
     }
 
     @ParameterizedTest

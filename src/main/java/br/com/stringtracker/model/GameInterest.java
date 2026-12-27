@@ -31,6 +31,10 @@ public class GameInterest extends BaseEntity {
     @Column(nullable = false, length = 32)
     private GameInterestStatus status;
 
+    /** Avisos de entrada e saída deste jogador já enviados ao organizador. */
+    @Column(name = "organizer_pushes", nullable = false)
+    private int organizerPushes;
+
     public static GameInterest create(OpenGame game, User user) {
         GameInterest interest = new GameInterest();
         interest.game = game;

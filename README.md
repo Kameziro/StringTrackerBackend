@@ -195,6 +195,14 @@ curl -s -X POST http://localhost:8080/api/auth/logout \
 
 `register` exige `email`, senha (6–128), `name` (2–120), `category` (1–8) e `cityId`.
 
+### Confirmação do e-mail e nova senha
+
+Conta nova nasce com o e-mail não confirmado e recebe um link, válido por 3 dias. Nada fica bloqueado enquanto isso: a conta só não aparece na busca de aluno por e-mail. As contas anteriores a essa regra continuam aparecendo e recebem o link uma vez, no próximo login.
+
+Quem esqueceu a senha (ou encontrou o próprio e-mail já cadastrado) pede um link em `/api/auth/password-recovery`. A troca encerra as sessões abertas e confirma o e-mail; uma conta desativada continua desativada.
+
+Os links abrem páginas da própria API, no endereço de `account.public-base-url` (`ACCOUNT_PUBLIC_BASE_URL`). Usam o mesmo SMTP dos convites: sem ele, os links não chegam e só fica um aviso no log.
+
 ## API
 
 Prefixo: `/api`. JSON UTF-8. CORS liberado em dev.
@@ -217,24 +225,41 @@ Usado no onboarding antes do login.
 | `POST` | `/api/auth/refresh` | `200` / `401` sessão expirada |
 | `POST` | `/api/auth/logout` | `204` |
 | `GET` | `/api/auth/email-available?email=` | `{ "available": true }` |
+| `POST` | `/api/auth/password-recovery` | `{ email }` → `202`, com ou sem conta. Um link a cada 15 minutos |
+| `GET` / `POST` | `/api/auth/password-recovery`, `/password-reset`, `/email-confirmation` | Páginas HTML dos links |
 
 ### Perfil (`/api/me`)
 
 | Método | Rota | Corpo / notas |
 |--------|------|----------------|
-| `GET` | `/api/me/profile` | `{ id, name, email, category, cityId, cityName, stateId, stateUf, availableToday, availableTodayAt, avatarUrl? }` |
+| `GET` | `/api/me/profile` | `{ id, name, email, category, cityId, cityName, stateId, stateUf, availableToday, availableTodayAt, avatarUrl?, emailVerified }` |
 | `PUT` | `/api/me/profile` | `{ name, category (1–8), cityId, availableToday }` |
 | `POST` | `/api/me/profile/avatar` | `multipart` campo `file` (JPEG/PNG/WebP, máx. ~5 MB) |
+| `POST` | `/api/me/email-confirmation` | Reenvia o link de confirmação: `202`; `204` se já confirmado; `429` antes de 5 minutos |
 | `GET` | `/api/me/availability` | Slots semanais |
 | `PUT` | `/api/me/availability` | `{ slots: [{ dayOfWeek (1–7), startTime, endTime, clubId? }] }` |
-| `POST` | `/api/me/device-token` | `{ expoPushToken, platform }` → `204` |
+| `POST` | `/api/me/device-token` | `{ expoPushToken, platform (ios\|android\|web) }` → `204`. Só tokens do Expo; ficam os 10 aparelhos mais recentes |
+| `DELETE` | `/api/me/device-token` | `{ expoPushToken }` → `204`. Chamar antes do logout, para o aparelho parar de receber os avisos |
 
 ### Clubes e jogadores
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/clubs` | Clubes ativos (seed: Maranhão, Met Pad, Smart Pad, Inner Pad) |
+| `GET` | `/api/clubs` | Clubes ativos por nome (seed: Maranhão, Met Pad, Smart Pad, Inner Pad). `page` e `size` opcionais (padrão e máximo 200) |
 | `GET` | `/api/players?availableToday=true` | Mesma categoria e cidade do usuário autenticado. Sem `availableToday=true` devolve lista vazia. Exige perfil com categoria e cidade. |
+
+### Convites e equipe do clube
+
+| Método | Rota | Notas |
+|--------|------|-------|
+| `POST` | `/api/admin/clubs/{clubId}/admin-invites`, `.../coach-invites` | `{ email }`. Até 30 convites por clube em 24 horas e 1 minuto entre dois para o mesmo e-mail; acima disso, `422`. O limite do clube não vale para o admin da plataforma |
+| `DELETE` | `/api/admin/clubs/{clubId}/invites/{inviteId}` | Cancela um convite pendente (`id` nas listas de `pendingInvites`) → `204` |
+| `POST` | `/api/invites/{token}/accept` | Só a conta com o e-mail convidado; outra recebe `422` e o convite continua valendo |
+| `GET` | `/api/platform/clubs/{id}/admins` | Admins e convites pendentes, para o admin da plataforma |
+| `DELETE` | `/api/platform/clubs/{id}/admins/{userId}` | Só o admin da plataforma; o último admin não sai (`422`) |
+| `DELETE` | `/api/platform/clubs/{id}/invites/{inviteId}` | Cancela um convite pendente → `204` |
+
+O convite deixa de valer (`410`) se quem convidou perder o papel que permitia convidar. Desvincular um professor ou remover um admin invalida os convites pendentes dele naquele clube.
 
 ### Grupos
 
@@ -242,10 +267,11 @@ Papéis: `ADMIN` (criador), `MODERATOR`, `MEMBER`.
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/groups` | Todos, com `joined` e `memberCount` |
+| `GET` | `/api/groups` | Todos por nome, com `joined` e `memberCount`. `page` e `size` opcionais (padrão e máximo 100) |
 | `GET` | `/api/groups?mine=true` | Só os que o usuário participa |
 | `GET` | `/api/groups/{id}` | Detalhe + membros (`myRole`, `members[].role`) |
-| `POST` | `/api/groups` | `{ name }` — cria e entra como admin |
+| `POST` | `/api/groups` | `{ name }` — cria e entra como admin. Até 10 grupos por usuário |
+| `DELETE` | `/api/groups/{id}` | Só admin → `204`. Todos saem e as imagens são apagadas; os jogos já publicados continuam |
 | `POST` | `/api/groups/{id}/join` | |
 | `POST` | `/api/groups/{id}/leave` | Não pode sair se for o único admin |
 | `POST` | `/api/groups/{id}/avatar` | Multipart `file` (admin/mod) |
@@ -255,17 +281,18 @@ Papéis: `ADMIN` (criador), `MODERATOR`, `MEMBER`.
 ### Jogos abertos
 
 Status: `OPEN`, `FULL`, `CONFIRMED`, `CANCELLED`.  
-Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
+Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`, `REMOVED` (retirado pelo organizador). Só quem ocupa vaga aparece em `interests`.
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/games` | Abertos visíveis: mesma categoria sem grupo **ou** jogos dos grupos do usuário |
-| `GET` | `/api/games?mine=true` | Jogos que o usuário organizou ou nos quais demonstrou interesse |
+| `GET` | `/api/games` | Abertos visíveis: mesma categoria e cidade sem grupo **ou** jogos dos grupos do usuário. `page` e `size` opcionais (padrão e máximo 100) |
+| `GET` | `/api/games?mine=true` | Jogos que o usuário organizou ou nos quais está, do mais novo para o mais antigo. Mesma paginação |
 | `POST` | `/api/games` | Ver payload abaixo |
-| `GET` | `/api/games/{id}` | |
-| `POST` | `/api/games/{id}/interest` | Mesma categoria/cidade; se o jogo for de grupo, precisa ser membro |
+| `GET` | `/api/games/{id}` | Organizador, quem está no jogo e, até ele terminar, a mesma categoria e cidade (ou o grupo). Senão, `404`. Fora da lista de abertos, quem não está no jogo recebe `interests` vazio |
+| `POST` | `/api/games/{id}/interest` | Mesma categoria/cidade; se o jogo for de grupo, precisa ser membro. Até 10 jogos futuros por jogador |
 | `POST` | `/api/games/{id}/decline` | |
 | `POST` | `/api/games/{id}/confirm` | Só o organizador |
+| `DELETE` | `/api/games/{id}/players/{userId}` | Só o organizador, antes do horário: retira o jogador, que não volta a este jogo |
 
 `POST /api/games`:
 
@@ -280,19 +307,29 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
 }
 ```
 
-- `place` — nome livre (clube/quadra). O clube é criado sob demanda se ainda não existir.
+- `place` — nome livre (clube/quadra), devolvido em `clubName`. `clubId` só vem preenchido quando o texto é o nome de um clube cadastrado pela plataforma.
+- `startsAt` — no futuro, com até 180 dias de antecedência. O jogo dura no máximo 24 horas.
+- Limites por organizador (`422`): 5 jogos abertos ao mesmo tempo e 10 publicados em 24 horas, contando os cancelados.
 - `capacity` — opcional, 2–8 (padrão 4).
 - `groupId` omitido/null → notifica jogadores da mesma categoria (push Expo).
 - `groupId` preenchido → notifica só membros; o organizador precisa ser membro do grupo.
+
+### Reserva de aula com Pix
+
+`POST /api/lessons/bookings` segura a vaga por 10 minutos e devolve o Pix.
+
+- **Limite por aluno:** no máximo 2 reservas aguardando pagamento ao mesmo tempo. Quem deixou 3 vencerem sem pagar nas últimas 24 horas também espera. Nos dois casos a resposta é `422` com a mensagem em texto. Reserva paga não conta, nem a que falhou no Mercado Pago.
+- **Mercado Pago fora da transação:** a reserva é gravada, o provedor é chamado e só então o Pix é salvo. Se a chamada fica sem resposta, a vaga é liberada na hora e a conciliação (a cada minuto) repete a criação com a mesma chave para achar o pedido: ele é cancelado ou, se foi pago, devolvido.
+- **Blocos semanais:** dois blocos do mesmo professor não podem se cruzar, nem em clubes diferentes (`409`). Nos cruzamentos que já existiam, só os horários em conflito deixam de abrir.
 
 ### Mídia (público)
 
 `GET /api/media/{objectKey}` lê a foto do armazenamento S3 e devolve. Aceita:
 
-- `users/{id}/avatar.{jpg\|jpeg\|png\|webp}`
-- `groups/{id}/avatar.*` e `groups/{id}/banner.*`
-- `clubs/{id}/logo.*` e `clubs/{id}/photos/{uuid}.*`
-- legado: `avatars/users/...`
+- `users/{id}/avatar/{uuid}.{jpg\|png\|webp}`
+- `groups/{id}/avatar/{uuid}.*` e `groups/{id}/banner/{uuid}.*`
+- `clubs/{id}/logo/{uuid}.*` e `clubs/{id}/gallery/{uuid}.*`
+- formato antigo, até ser convertido: `users/{id}/avatar.*`, `groups/{id}/avatar.*`, `groups/{id}/banner.*`, `clubs/{id}/logo.*`, `clubs/{id}/photos/{uuid}.*` e `avatars/users/...`
 
 `404` se a foto não existe; `503` se o armazenamento não respondeu.
 
@@ -300,18 +337,22 @@ Cache: `Cache-Control: public, max-age=3600`.
 
 O `avatarUrl` / `bannerUrl` devolvido pela API aponta para esse proxy (mesmo host), por exemplo:
 
-`/api/media/users/1/avatar.webp?v=…`
+`/api/media/users/1/avatar/0b6f7a52-5a0e-4d5e-9d0e-3f1f6c1b2a34.webp?v=…`
+
+**Envio:** cada foto nova ganha uma chave nova, e a anterior é apagada depois que a URL nova é gravada. O tipo vem do conteúdo (JPEG, PNG ou WebP; outro ou corrompido dá `400`), e a foto é gravada sem metadados (local, data, aparelho), só com a orientação. Cada usuário envia até 40 fotos por hora (`media.uploads-per-hour`); acima disso, `422`. A API processa 8 envios ao mesmo tempo (`media.concurrent-uploads`); os demais esperam a vez por até 10 segundos e depois recebem `503`.
+
+**Fotos antigas:** o `LegacyPhotoJob` as converte aos poucos, um minuto depois de a API subir e a cada hora. `MEDIA_LEGACY_CONVERSION_EVERY=off` desliga. Foto que não existe mais ou não é uma imagem válida fica como está, com um aviso no log.
 
 ## Erros HTTP comuns
 
 | Status | Quando |
 |--------|--------|
 | `400` | Validação / regra de negócio (`BadRequestException`) |
-| `401` | Credenciais inválidas ou JWT ausente |
+| `401` | Credenciais inválidas, conta com ação pendente no Keycloak (ex.: trocar a senha) ou JWT ausente |
 | `403` | Sem permissão (ex.: confirmar jogo sem ser organizador) |
 | `404` | Recurso ou arquivo de mídia inexistente |
 | `409` | E-mail já cadastrado |
-| `502` | Keycloak indisponível ou perfil IdP incompleto |
+| `502` | Keycloak indisponível |
 
 ## Banco (Flyway)
 
@@ -324,6 +365,7 @@ Migrações em `src/main/resources/db/migration/`. Rodam no start (`quarkus.flyw
 | V3 | Padel Match: categoria, clubes, jogos, disponibilidade, device tokens |
 | V4 | Remove rackets/sessões (produto só matching) |
 | V5–V10 | Grupos, estados/cidades + seed, avatar de usuário, avatar/banner de grupo, papéis |
+| V22–V23 | Lugar digitado no próprio jogo (os clubes criados só por texto são desativados) e contagens por jogador |
 
 Seed de clubes (V3) e estados/cidades (V7) entra na primeira subida.
 
@@ -366,7 +408,16 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 - **Por conta (Keycloak):** depois de 10 senhas erradas a conta fica bloqueada por 1 minuto; se os erros continuam, bloqueia de novo, por até 15 minutos. Quem já está logado continua. Durante o bloqueio, a senha certa também recebe `Usuário ou senha inválidos`: o Keycloak não revela que a conta está bloqueada.
 - **Realm que já existe:** o `--import-realm` só vale na primeira subida, então o serviço `keycloak-config` aplica essas opções a cada deploy (`keycloak/apply-realm-settings.sh`). Mudou um valor, mude também nos JSON do realm. Confira com `docker compose -f docker-compose.prod.yml logs keycloak-config`.
-- **Por IP (Nginx):** `login`, `register` e `email-available` aceitam 30 chamadas por minuto, com folga de 20; acima disso, `429`. O painel do clube chama a API a partir da própria VPS e fica fora desse limite. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+- **Por IP (Nginx):** acima do limite a resposta é `429`. Em IPv6 conta o prefixo `/64`, que é o que cada cliente recebe. O painel do clube chama a API a partir da própria VPS e fica fora desses limites. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+
+| Rotas | Limite | Folga |
+| --- | --- | --- |
+| `login`, `register`, `email-available`, `password-recovery`, `password-reset` e o cadastro pelo convite | 30 por minuto | 20 |
+| outras de `/api/auth`, `/api/invites`, webhook e envio de fotos | 5 por segundo | 100 |
+| `/api/media` (fotos) | 20 por segundo | 200 |
+
+- **Corpo da requisição (Nginx):** até 64 KB; só as rotas de envio de foto aceitam 10 MB. Uma rota nova que receba arquivo precisa entrar na `location` delas.
+- **Cache de fotos (Nginx):** as fotos ficam até 1 hora em `/var/cache/nginx-padel-media` (500 MB no máximo), então uma foto apagada ainda pode abrir pelo link antigo durante esse tempo.
 
 ### CI/CD
 
@@ -376,7 +427,7 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 Em produção as fotos ficam num bucket **privado** do R2. A API lê e grava com um token que só acessa esse bucket e serve as imagens em `/api/media/...`; nada precisa ser público no Cloudflare.
 
-Cada ambiente tem o seu bucket e o seu token. As fotos são gravadas pelo id (`users/1/avatar.png`), então dois bancos no mesmo bucket trocariam as fotos um do outro.
+Cada ambiente tem o seu bucket e o seu token. As fotos ficam em pastas com o id (`users/1/avatar/`), então dois bancos no mesmo bucket misturariam as fotos um do outro.
 
 | Ambiente | Bucket | Onde ficam as chaves |
 |----------|--------|----------------------|
