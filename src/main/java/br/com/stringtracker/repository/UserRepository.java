@@ -47,6 +47,7 @@ public class UserRepository implements PanacheRepository<User> {
 
     /** Trava o usuário até o fim da transação: os limites por usuário são conferidos um pedido por vez. */
     public User lock(User user) {
-        return findById(user.getId(), LockModeType.PESSIMISTIC_WRITE);
+        // Por consulta e não findById: o findById junta a cidade, e aí o Hibernate só trava num segundo select.
+        return find("id", user.getId()).withLock(LockModeType.PESSIMISTIC_WRITE).singleResult();
     }
 }
