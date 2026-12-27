@@ -1,6 +1,7 @@
 package br.com.stringtracker.client;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
@@ -52,6 +53,16 @@ public interface KeycloakAdminClient {
             @QueryParam("exact") boolean exact
     );
 
+    @GET
+    @Path("/admin/realms/{realm}/users")
+    @Produces(MediaType.APPLICATION_JSON)
+    List<KeycloakUser> findUsersByUsername(
+            @PathParam("realm") String realm,
+            @RestHeader("Authorization") String authorization,
+            @QueryParam("username") String username,
+            @QueryParam("exact") boolean exact
+    );
+
     @PUT
     @Path("/admin/realms/{realm}/users/{userId}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -72,6 +83,15 @@ public interface KeycloakAdminClient {
             Credential credential
     );
 
+    /** Encerra todas as sessões do usuário: os refresh tokens dele deixam de valer. */
+    @POST
+    @Path("/admin/realms/{realm}/users/{userId}/logout")
+    Response endSessions(
+            @PathParam("realm") String realm,
+            @PathParam("userId") String userId,
+            @RestHeader("Authorization") String authorization
+    );
+
     @POST
     @Path("/realms/{realm}/protocol/openid-connect/logout")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
@@ -88,53 +108,66 @@ public interface KeycloakAdminClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record KeycloakUser(String id, String email, String username) {
+    record KeycloakUser(
+            String id,
+            String email,
+            String username,
+            String firstName,
+            String lastName,
+            List<String> requiredActions
+    ) {
+        public KeycloakUser(String id, String email, String username) {
+            this(id, email, username, null, null, List.of());
+        }
+
+        public boolean hasIncompleteName() {
+            return isBlank(firstName) || isBlank(lastName);
+        }
     }
 
-    /** Cria usuário sem senha — a senha é definida em {@link #resetPassword}. */
+    /** A senha vai junto: em outra chamada, uma falha no meio deixaria a conta sem senha e o e-mail preso a ela. */
     record CreateUserPayload(
             String username,
             String email,
             boolean enabled,
             boolean emailVerified,
             String firstName,
-            String lastName
+            String lastName,
+            List<Credential> credentials
     ) {
-        public static CreateUserPayload of(String email, String name) {
+        public static CreateUserPayload of(String email, String name, String password) {
             NameParts parts = NameParts.from(email, name);
             String normalized = email.trim().toLowerCase();
             return new CreateUserPayload(
                     normalized,
                     normalized,
                     true,
-                    true,
+                    false,
                     parts.firstName(),
-                    parts.lastName()
+                    parts.lastName(),
+                    List.of(Credential.password(password))
             );
         }
     }
 
-    /** Completa perfil exigido pelo User Profile do Keycloak (firstName/lastName). */
-    record UpdateUserPayload(
-            String username,
-            String email,
-            boolean enabled,
-            boolean emailVerified,
-            String firstName,
-            String lastName,
-            java.util.List<String> requiredActions
-    ) {
-        public static UpdateUserPayload profile(String email, String name) {
-            NameParts parts = NameParts.from(email, name);
-            String normalized = email.trim().toLowerCase();
+    /**
+     * Completa o nome exigido pelo User Profile do Keycloak. O que vai nulo não é enviado e fica como está: o resto da
+     * conta (ativa ou não, e-mail) nunca muda por aqui, e das ações pendentes só sai a do perfil.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record UpdateUserPayload(String firstName, String lastName, List<String> requiredActions) {
+
+        private static final String VERIFY_PROFILE = "VERIFY_PROFILE";
+
+        public static UpdateUserPayload missingName(KeycloakUser user, String name) {
+            NameParts parts = NameParts.from(user.email(), name);
+            List<String> pending = user.requiredActions();
             return new UpdateUserPayload(
-                    normalized,
-                    normalized,
-                    true,
-                    true,
-                    parts.firstName(),
-                    parts.lastName(),
-                    java.util.List.of()
+                    isBlank(user.firstName()) ? parts.firstName() : user.firstName(),
+                    isBlank(user.lastName()) ? parts.lastName() : user.lastName(),
+                    pending != null && pending.contains(VERIFY_PROFILE)
+                            ? pending.stream().filter(action -> !VERIFY_PROFILE.equals(action)).toList()
+                            : null
             );
         }
     }
@@ -155,5 +188,9 @@ public interface KeycloakAdminClient {
         public static Credential password(String value) {
             return new Credential("password", value, false);
         }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

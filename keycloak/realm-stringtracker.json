@@ -5,6 +5,7 @@
   "registrationAllowed": true,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
+  "verifyEmail": false,
   "resetPasswordAllowed": true,
   "bruteForceProtected": true,
   "permanentLockout": false,

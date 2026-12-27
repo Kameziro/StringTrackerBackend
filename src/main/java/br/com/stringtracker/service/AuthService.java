@@ -7,9 +7,9 @@ import br.com.stringtracker.model.City;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.CityRepository;
 import br.com.stringtracker.repository.UserRepository;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.ProcessingException;
@@ -42,6 +42,9 @@ public class AuthService {
     @Inject
     CityRepository cityRepository;
 
+    @Inject
+    AccountEmailService accountEmails;
+
     @ConfigProperty(name = "auth.keycloak.client-id")
     String clientId;
 
@@ -55,18 +58,27 @@ public class AuthService {
     String adminPassword;
 
     public LoginResponse login(String username, String password) {
+        LoginResponse tokens = authenticate(username, password, null);
+        accountEmails.sendFirstConfirmationOnLogin(extractJwtSubject(tokens.getAccessToken()));
+        return tokens;
+    }
+
+    /** {@code displayName} completa o cadastro antigo sem nome no Keycloak; nulo usa o nome do perfil local. */
+    private LoginResponse authenticate(String username, String password, String displayName) {
         try {
             return passwordGrant(username, password);
         } catch (IncompleteIdentityProfileException incomplete) {
-            // Cadastros antigos sem lastName: Keycloak VERIFY_PROFILE bloqueia o grant.
-            LOG.infof("Completing incomplete IdP profile for %s", username);
-            completeIncompleteKeycloakProfile(username.trim().toLowerCase());
-            try {
-                return passwordGrant(username, password);
-            } catch (IncompleteIdentityProfileException stillIncomplete) {
-                throw new IdentityProviderUnavailableException(
-                        "Conta no provedor de identidade incompleta (perfil)");
+            // O Keycloak só responde isto depois de conferir a senha. Pode ser um cadastro antigo sem lastName
+            // (VERIFY_PROFILE) ou outra ação pendente, como a troca de senha, que não cabe à API dispensar.
+            if (completeMissingName(username.trim().toLowerCase(), displayName)) {
+                try {
+                    return passwordGrant(username, password);
+                } catch (IncompleteIdentityProfileException stillPending) {
+                    // Sobrou outra ação além do nome.
+                }
             }
+            throw new InvalidCredentialsException(
+                    "Sua conta tem uma pendência de acesso. Crie uma nova senha ou fale com o suporte.");
         }
     }
 
@@ -150,34 +162,30 @@ public class AuthService {
         return LoginResponse.bearer(token.accessToken(), expiresIn, refresh, refreshExpiresIn);
     }
 
-    private void completeIncompleteKeycloakProfile(String emailOrUsername) {
-        String adminToken = fetchAdminToken();
-        String authorization = "Bearer " + adminToken;
-        List<KeycloakAdminClient.KeycloakUser> users;
+    /** Preenche o nome que falta na conta do Keycloak. Falso, sem mudar nada, se ele já está completo. */
+    private boolean completeMissingName(String emailOrUsername, String displayName) {
+        String authorization = "Bearer " + fetchAdminToken();
+        KeycloakAdminClient.KeycloakUser kcUser;
         try {
-            users = keycloakAdminClient.findUsersByEmail(realm, authorization, emailOrUsername, true);
+            List<KeycloakAdminClient.KeycloakUser> users =
+                    keycloakAdminClient.findUsersByEmail(realm, authorization, emailOrUsername, true);
             if (users == null || users.isEmpty()) {
-                users = keycloakAdminClient.findUsersByEmail(realm, authorization, emailOrUsername, false);
+                users = keycloakAdminClient.findUsersByUsername(realm, authorization, emailOrUsername, true);
             }
+            kcUser = users == null || users.isEmpty() ? null : users.get(0);
         } catch (WebApplicationException | ProcessingException e) {
             throw new IdentityProviderUnavailableException(
                     "Não foi possível completar o perfil no provedor de identidade", e);
         }
-        if (users == null || users.isEmpty() || users.get(0).id() == null || users.get(0).id().isBlank()) {
-            throw new InvalidCredentialsException("Usuário ou senha inválidos");
+        if (kcUser == null || kcUser.id() == null || !kcUser.hasIncompleteName()) {
+            return false;
         }
-        KeycloakAdminClient.KeycloakUser kcUser = users.get(0);
-        String email = kcUser.email() != null && !kcUser.email().isBlank()
-                ? kcUser.email()
-                : emailOrUsername;
-        String fallbackName = kcUser.username() != null && !kcUser.username().isBlank()
-                ? kcUser.username()
-                : email.split("@")[0];
-        String name = userRepository.findByEmail(email)
-                .map(User::getName)
-                .filter(n -> n != null && !n.isBlank())
-                .orElse(fallbackName);
-        completeKeycloakProfile(authorization, kcUser.id(), email, name);
+        LOG.infof("Completing incomplete IdP profile id=%s", kcUser.id());
+        String name = displayName != null ? displayName : QuarkusTransaction.requiringNew().call(() ->
+                userRepository.findByKeycloakId(kcUser.id()).map(User::getName).orElse(null));
+        updateKeycloakUser(authorization, kcUser.id(),
+                KeycloakAdminClient.UpdateUserPayload.missingName(kcUser, name));
+        return true;
     }
 
     /**
@@ -188,7 +196,7 @@ public class AuthService {
         if (normalizedEmail.isBlank()) {
             return false;
         }
-        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
+        if (hasLocalUser(normalizedEmail)) {
             return false;
         }
         String adminToken = fetchAdminToken();
@@ -203,7 +211,7 @@ public class AuthService {
         }
     }
 
-    /** Conta recém-criada (ou retomada): tokens de login e o espelho local, na mesma transação. */
+    /** Conta recém-criada (ou retomada): tokens de login e o espelho local, já gravado (desligado da sessão). */
     public record Registration(LoginResponse tokens, User user) {
     }
 
@@ -211,7 +219,6 @@ public class AuthService {
      * Cadastro completo: Keycloak + usuário local com categoria/cidade.
      * Chamado só depois que o app coletou e-mail, nome, senha, perfil e termos.
      */
-    @Transactional
     public LoginResponse register(
             String email,
             String password,
@@ -229,7 +236,6 @@ public class AuthService {
      * Cadastro do convidado na página do convite do painel: igual ao do app, mas a categoria é
      * opcional (sem ela o jogador a completa depois, no perfil do app). Só o convite chama isto.
      */
-    @Transactional
     public Registration registerInvitee(
             String email,
             String password,
@@ -243,6 +249,10 @@ public class AuthService {
         return createAccount(email, password, name, category, cityId);
     }
 
+    /**
+     * As chamadas ao Keycloak são lentas e ficam fora de transação: segurar uma conexão do banco durante elas
+     * esgotaria o pool com poucos cadastros ao mesmo tempo. O banco só entra em transações curtas, antes e depois.
+     */
     private Registration createAccount(
             String email,
             String password,
@@ -257,61 +267,76 @@ public class AuthService {
         if (cityId == null) {
             throw new BadRequestException("Cidade é obrigatória no cadastro");
         }
-        City city = cityRepository.findByIdOptional(cityId)
-                .orElseThrow(() -> new NotFoundException("Cidade não encontrada"));
+        if (!QuarkusTransaction.requiringNew().call(() -> cityRepository.findByIdOptional(cityId).isPresent())) {
+            throw new NotFoundException("Cidade não encontrada");
+        }
         String displayName = name.trim();
 
-        String adminToken = fetchAdminToken();
+        LoginResponse tokens;
         try {
-            createKeycloakUser(adminToken, normalizedEmail, displayName, password);
+            createKeycloakUser(fetchAdminToken(), normalizedEmail, displayName, password);
+            tokens = authenticate(normalizedEmail, password, displayName);
         } catch (UserAlreadyExistsException exists) {
-            LOG.infof("User already in IdP, attempting resume login for %s", normalizedEmail);
-            return resumeInterruptedRegistration(
-                    adminToken, normalizedEmail, displayName, password, category, city);
+            tokens = resumeInterruptedRegistration(normalizedEmail, displayName, password);
         }
-
-        LoginResponse tokens = login(normalizedEmail, password);
-        User user = ensureLocalUser(tokens.getAccessToken(), normalizedEmail, displayName, category, city);
+        String keycloakId = extractJwtSubject(tokens.getAccessToken());
+        User user = QuarkusTransaction.requiringNew().call(() ->
+                ensureLocalUser(keycloakId, normalizedEmail, displayName, category, cityId));
+        accountEmails.sendConfirmation(user.getId());
         return new Registration(tokens, user);
     }
 
     /**
-     * Conta no Keycloak sem espelho local: completa perfil e autentica com a senha
-     * informada. Se a senha não bater, trata como e-mail já cadastrado (sem reset).
+     * Conta no Keycloak sem espelho local: só a senha certa retoma o cadastro, e até ela ser conferida nada muda na
+     * conta. Se não bater (ou a conta estiver desativada), é tratada como e-mail já cadastrado.
      */
-    private Registration resumeInterruptedRegistration(
-            String adminToken,
-            String email,
-            String displayName,
-            String password,
-            Integer category,
-            City city
-    ) {
-        if (userRepository.findByEmail(email).isPresent()) {
+    private LoginResponse resumeInterruptedRegistration(String email, String displayName, String password) {
+        if (hasLocalUser(email)) {
             throw new UserAlreadyExistsException("Já existe uma conta com este e-mail");
         }
-
-        String authorization = "Bearer " + adminToken;
-        List<KeycloakAdminClient.KeycloakUser> users;
+        LOG.info("User already in IdP without local profile, attempting to resume the registration");
         try {
-            users = keycloakAdminClient.findUsersByEmail(realm, authorization, email, true);
-        } catch (WebApplicationException | ProcessingException e) {
-            throw new IdentityProviderUnavailableException(
-                    "Não foi possível localizar o usuário no provedor de identidade", e);
-        }
-        if (users == null || users.isEmpty() || users.get(0).id() == null || users.get(0).id().isBlank()) {
-            throw new UserAlreadyExistsException("Já existe uma conta com este e-mail");
-        }
-        completeKeycloakProfile(authorization, users.get(0).id(), email, displayName);
-
-        final LoginResponse tokens;
-        try {
-            tokens = login(email, password);
+            return authenticate(email, password, displayName);
         } catch (InvalidCredentialsException e) {
             throw new UserAlreadyExistsException("Já existe uma conta com este e-mail");
         }
-        User user = ensureLocalUser(tokens.getAccessToken(), email, displayName, category, city);
-        return new Registration(tokens, user);
+    }
+
+    private boolean hasLocalUser(String email) {
+        return QuarkusTransaction.requiringNew().call(() -> userRepository.findByEmail(email).isPresent());
+    }
+
+    /**
+     * Troca a senha com o link recebido por e-mail e encerra as sessões abertas. Não reativa conta desativada.
+     * Falso se o link já foi usado, venceu ou não existe.
+     */
+    public boolean resetPassword(String token, String newPassword) {
+        AccountEmailService.PasswordReset reset = accountEmails.claimPasswordReset(token).orElse(null);
+        if (reset == null) {
+            return false;
+        }
+        try {
+            String authorization = "Bearer " + fetchAdminToken();
+            applyPassword(authorization, reset.keycloakId(), newPassword);
+            endSessions(authorization, reset.keycloakId());
+        } catch (RuntimeException e) {
+            accountEmails.releasePasswordReset(reset);
+            throw e;
+        }
+        accountEmails.completePasswordReset(reset);
+        return true;
+    }
+
+    private void endSessions(String authorization, String userId) {
+        try (Response response = keycloakAdminClient.endSessions(realm, userId, authorization)) {
+            if (response.getStatus() >= 300) {
+                throw new IdentityProviderUnavailableException(
+                        "Falha ao encerrar as sessões no provedor de identidade (" + response.getStatus() + ")");
+            }
+        } catch (WebApplicationException | ProcessingException e) {
+            throw new IdentityProviderUnavailableException(
+                    "Não foi possível encerrar as sessões no provedor de identidade", e);
+        }
     }
 
     private void createKeycloakUser(
@@ -321,11 +346,10 @@ public class AuthService {
             String password
     ) {
         String authorization = "Bearer " + adminToken;
-        String userId;
         try (Response createResponse = keycloakAdminClient.createUser(
                 realm,
                 authorization,
-                KeycloakAdminClient.CreateUserPayload.of(email, displayName)
+                KeycloakAdminClient.CreateUserPayload.of(email, displayName, password)
         )) {
             int status = createResponse.getStatus();
             if (status == 409) {
@@ -337,7 +361,6 @@ public class AuthService {
                 throw new IdentityProviderUnavailableException(
                         "Falha ao criar usuário no provedor de identidade (" + status + ")");
             }
-            userId = extractUserId(createResponse);
         } catch (UserAlreadyExistsException e) {
             throw e;
         } catch (WebApplicationException e) {
@@ -352,29 +375,18 @@ public class AuthService {
             throw new IdentityProviderUnavailableException(
                     "Não foi possível contactar o provedor de identidade", e);
         }
-
-        if (userId == null || userId.isBlank()) {
-            throw new IdentityProviderUnavailableException(
-                    "Provedor de identidade não retornou o id do usuário criado");
-        }
-
-        applyPassword(authorization, userId, password);
-        // Garante firstName/lastName — sem lastName o Keycloak bloqueia o password grant
-        // com "Account is not fully set up" (VERIFY_PROFILE).
-        completeKeycloakProfile(authorization, userId, email, displayName);
     }
 
-    private void completeKeycloakProfile(
+    private void updateKeycloakUser(
             String authorization,
             String userId,
-            String email,
-            String displayName
+            KeycloakAdminClient.UpdateUserPayload payload
     ) {
         try (Response updateResponse = keycloakAdminClient.updateUser(
                 realm,
                 userId,
                 authorization,
-                KeycloakAdminClient.UpdateUserPayload.profile(email, displayName)
+                payload
         )) {
             int status = updateResponse.getStatus();
             if (status != 204 && status != 200) {
@@ -419,17 +431,17 @@ public class AuthService {
     }
 
     private User ensureLocalUser(
-            String accessToken,
+            String keycloakId,
             String email,
             String name,
             Integer category,
-            City city
+            Long cityId
     ) {
-        String keycloakId = extractJwtSubject(accessToken);
         if (keycloakId == null || keycloakId.isBlank()) {
             throw new IdentityProviderUnavailableException(
                     "Token do provedor de identidade sem subject — cadastro não espelhado");
         }
+        City city = cityRepository.findById(cityId);
         var existing = userRepository.findByKeycloakId(keycloakId);
         if (existing.isPresent()) {
             User user = existing.get();
@@ -447,7 +459,7 @@ public class AuthService {
         user.setCategory(category);
         user.setCity(city);
         userRepository.persist(user);
-        LOG.infof("Local user created id=%s email=%s", keycloakId, email);
+        LOG.infof("Local user created id=%s", keycloakId);
         return user;
     }
 
@@ -468,18 +480,6 @@ public class AuthService {
             throw new IdentityProviderUnavailableException(
                     "Não foi possível autenticar no admin do provedor de identidade", e);
         }
-    }
-
-    private static String extractUserId(Response response) {
-        String location = response.getHeaderString("Location");
-        if (location == null || location.isBlank()) {
-            return null;
-        }
-        int slash = location.lastIndexOf('/');
-        if (slash < 0 || slash == location.length() - 1) {
-            return null;
-        }
-        return location.substring(slash + 1);
     }
 
     private static String extractJwtSubject(String accessToken) {

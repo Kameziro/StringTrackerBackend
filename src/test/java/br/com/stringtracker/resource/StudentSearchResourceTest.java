@@ -2,6 +2,7 @@ package br.com.stringtracker.resource;
 
 import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.User;
+import br.com.stringtracker.repository.UserRepository;
 import br.com.stringtracker.support.ScheduleFixtures;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +13,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -28,6 +30,9 @@ class StudentSearchResourceTest {
 
     @Inject
     ScheduleFixtures fixtures;
+
+    @Inject
+    UserRepository userRepository;
 
     private long clubId;
     private long targetId;
@@ -48,6 +53,7 @@ class StudentSearchResourceTest {
             User target = fixtures.user("kc-search-target-" + suffix);
             target.setName(targetName);
             target.setEmail(targetEmail);
+            target.setEmailVerifiedAt(Instant.now());
             targetId = target.getId();
         });
     }
@@ -74,6 +80,26 @@ class StudentSearchResourceTest {
                 .then().statusCode(200).body("id", contains((int) targetId));
         given().queryParam("q", "zef-@example").when().get(adminUrl())
                 .then().statusCode(200).body("$", hasSize(0));
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
+    void accountWithTheEmailUnconfirmed_isFoundByNameOnly_unlessItIsOlderThanTheConfirmation() {
+        updateTarget(true);
+        given().queryParam("q", targetEmail).when().get(adminUrl())
+                .then().statusCode(200).body("$", hasSize(0));
+        given().queryParam("q", targetName).when().get(adminUrl())
+                .then().statusCode(200).body("id", contains((int) targetId)).body("[0].emailVerified", equalTo(false));
+
+        updateTarget(false);
+        given().queryParam("q", targetEmail).when().get(adminUrl())
+                .then().statusCode(200).body("id", contains((int) targetId)).body("[0].emailVerified", equalTo(false));
+    }
+
+    private void updateTarget(boolean confirmationRequired) {
+        QuarkusTransaction.requiringNew().run(() -> userRepository.update(
+                "emailVerifiedAt = null, emailVerificationRequired = ?1 where id = ?2", confirmationRequired, targetId));
     }
 
     @Test
