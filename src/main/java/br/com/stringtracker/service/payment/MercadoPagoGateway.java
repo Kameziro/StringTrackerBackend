@@ -92,8 +92,8 @@ public class MercadoPagoGateway implements PaymentGateway {
         Order order = call("Não foi possível gerar o Pix. Tente novamente",
                 () -> client.createOrder(bearer(credentials), idempotencyKey, request));
         OrderPaymentMethod pix = pixOf(order);
-        if (pix == null || pix.qrCode() == null) {
-            throw new PaymentProviderException("O Mercado Pago não devolveu o QR Code do Pix", null);
+        if (pix == null) {
+            return new PixCharge(order.id(), null, null, null);
         }
         return new PixCharge(order.id(), pix.qrCode(), pix.qrCodeBase64(), pix.ticketUrl());
     }

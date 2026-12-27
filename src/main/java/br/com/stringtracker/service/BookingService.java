@@ -106,7 +106,9 @@ public class BookingService {
         Optional<BookingResponse> held = QuarkusTransaction.requiringNew().call(() -> savePix(pix.bookingId(), charge));
         return held.orElseThrow(() -> {
             invalidateReleasedPix(pix.bookingId());
-            return new SlotConflictException(SLOT_UNAVAILABLE);
+            return charge.qrCode() == null
+                    ? new PaymentProviderException("O Mercado Pago não devolveu o QR Code do Pix", null)
+                    : new SlotConflictException(SLOT_UNAVAILABLE);
         });
     }
 
@@ -190,13 +192,13 @@ public class BookingService {
         }
     }
 
-    /** Guarda o Pix criado; vazio se a reserva deixou de valer durante a chamada ao provedor. */
+    /** Guarda o Pix criado; vazio se ele veio sem QR Code ou se a reserva deixou de valer durante a chamada. */
     private Optional<BookingResponse> savePix(long bookingId, PixCharge charge) {
         Booking booking = lock(bookingId);
         Payment payment = paymentRepository.findByBookingId(bookingId).orElseThrow();
         payment.setProviderPaymentId(charge.providerOrderId());
-        if (booking.getStatus() == BookingStatus.HELD
-                && (isHoldOverdue(booking) || booking.getLessonSlot().getStatus() != LessonSlotStatus.OPEN)) {
+        if (booking.getStatus() == BookingStatus.HELD && (charge.qrCode() == null || isHoldOverdue(booking)
+                || booking.getLessonSlot().getStatus() != LessonSlotStatus.OPEN)) {
             releaseHold(booking, BookingStatus.EXPIRED);
         }
         if (booking.getStatus() != BookingStatus.HELD) {

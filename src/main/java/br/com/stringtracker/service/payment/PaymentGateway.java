@@ -20,7 +20,10 @@ public interface PaymentGateway {
     record ClubCredentials(String accessToken) {
     }
 
-    /** Cobrança Pix criada; {@code providerOrderId} é o id do pedido no provedor. */
+    /**
+     * Cobrança Pix criada; {@code providerOrderId} é o id do pedido no provedor. Sem {@code qrCode} o pedido existe,
+     * mas o aluno não tem como pagá-lo: quem chama precisa encerrá-lo.
+     */
     record PixCharge(String providerOrderId, String qrCode, String qrCodeBase64, String ticketUrl) {
     }
 

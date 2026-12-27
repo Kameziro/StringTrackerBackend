@@ -386,6 +386,24 @@ class LessonBookingPaymentFlowTest {
     }
 
     @Test
+    @TestSecurity(user = STUDENT)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = STUDENT)})
+    void orderCreatedWithoutAQrCode_freesTheSlotAndIsCancelledAtTheProvider() {
+        String orderId = "ORD-NOQR-" + UUID.randomUUID();
+        doAnswer(outside(() -> new Order(orderId, "action_required", null, null)))
+                .when(mercadoPago).createOrder(any(), any(), any());
+        long slotId = newSlot();
+
+        hold(slotId).statusCode(502).body(equalTo("O Mercado Pago não devolveu o QR Code do Pix"));
+
+        long bookingId = onlyBookingOf(slotId);
+        assertEquals(BookingStatus.EXPIRED, booking(bookingId, Booking::getStatus));
+        assertEquals(orderId, payment(bookingId).getProviderPaymentId());
+        assertEquals(NOW.plus(Duration.ofMinutes(1)), payment(bookingId).getNextCheckAt());
+        verify(mercadoPago).cancel(TOKEN, "cancel-" + bookingId, orderId);
+    }
+
+    @Test
     void holdInterruptedBeforeItsPixWasSaved_isReleasedAndItsOrderCancelled() {
         long bookingId = QuarkusTransaction.requiringNew().call(() -> {
             Booking interrupted = fixtures.pixBooking(fixtures.slot(clubCoachRepository.findById(linkId),
