@@ -4,6 +4,7 @@ import br.com.stringtracker.model.schedule.ScheduleBlock;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -21,6 +22,17 @@ public class ScheduleBlockRepository implements PanacheRepository<ScheduleBlock>
 
     public Optional<ScheduleBlock> findActiveById(long id) {
         return find("id = ?1 and active = true", id).firstResultOptional();
+    }
+
+    /**
+     * Se o professor já tem, em qualquer clube, um bloco que gera horários no mesmo dia da semana e cruza o intervalo.
+     * Quem cria blocos trava antes a agenda do professor, para dois pedidos simultâneos não passarem juntos.
+     */
+    public boolean coachHasOverlap(long coachId, int dayOfWeek, LocalTime start, LocalTime end) {
+        return count("""
+                        clubCoach.coach.id = ?1 and active = true and clubCoach.active = true
+                        and dayOfWeek = ?2 and startTime < ?4 and endTime > ?3
+                        """, coachId, (short) dayOfWeek, start, end) > 0;
     }
 
     /** Blocos ativos dos professores ainda vinculados ao clube, por professor, dia e início. */

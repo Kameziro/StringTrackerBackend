@@ -7,6 +7,7 @@ import br.com.stringtracker.model.Coach;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.model.schedule.Booking;
 import br.com.stringtracker.model.schedule.BookingStatus;
+import br.com.stringtracker.model.schedule.DayBlock;
 import br.com.stringtracker.model.schedule.LessonKind;
 import br.com.stringtracker.model.schedule.LessonSlot;
 import br.com.stringtracker.model.schedule.LessonSlotStatus;
@@ -18,6 +19,7 @@ import br.com.stringtracker.repository.ClubAdminRepository;
 import br.com.stringtracker.repository.ClubCoachRepository;
 import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.CoachRepository;
+import br.com.stringtracker.repository.DayBlockRepository;
 import br.com.stringtracker.repository.LessonSlotRepository;
 import br.com.stringtracker.repository.ScheduleBlockRepository;
 import br.com.stringtracker.repository.UserRepository;
@@ -30,6 +32,7 @@ import io.quarkus.test.security.jwt.Claim;
 import io.quarkus.test.security.jwt.JwtSecurity;
 import io.restassured.http.ContentType;
 import jakarta.inject.Inject;
+import jakarta.persistence.LockModeType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +93,9 @@ class ScheduleAdminResourceTest {
 
     @Inject
     BookingRepository bookingRepository;
+
+    @Inject
+    DayBlockRepository dayBlockRepository;
 
     private long clubAId;
     private long clubBId;
@@ -243,6 +249,99 @@ class ScheduleAdminResourceTest {
 
         assertEquals(12, slotsOf(coachId).size());
         assertEquals(0, lessonSlotRepository.count("clubCoach.club.id", clubBId));
+    }
+
+    /** Bloqueia o professor no clube em todas as terças da janela: um bloco de terça não gera horário nenhum ali. */
+    private void blockEveryTuesday(long clubId) {
+        QuarkusTransaction.requiringNew().run(() -> {
+            for (String day : List.of("2026-10-06", "2026-10-13", "2026-10-20", "2026-10-27")) {
+                dayBlockRepository.persist(DayBlock.create(coachRepository.findById(coachId),
+                        clubRepository.findById(clubId), LocalDate.parse(day), null));
+            }
+        });
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
+    void blocksOverlapEvenWhenNoSlotCollides_returns409() {
+        createTuesdayBlock(clubAId);
+        blockEveryTuesday(clubBId);
+
+        given().contentType(ContentType.JSON).body(block(2, "19:00", "20:00", 60))
+                .when().post(blocksUrl(clubBId, coachId))
+                .then().statusCode(409)
+                .body(equalTo("O professor já tem compromisso nesse horário"));
+
+        assertEquals(1, activeBlocks());
+        // Outro dia da semana, ou o mesmo depois de o primeiro bloco sair, continua livre.
+        given().contentType(ContentType.JSON).body(block(5, "19:00", "20:00", 60))
+                .when().post(blocksUrl(clubBId, coachId)).then().statusCode(201);
+    }
+
+    private long activeBlocks() {
+        return QuarkusTransaction.requiringNew().call(() ->
+                scheduleBlockRepository.count("clubCoach.coach.id = ?1 and active = true", coachId));
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
+    void twoClubsCreatingOverlappingBlocksWithoutSlotsAtTheSameTime_onlyOneIsCreated() throws Exception {
+        blockEveryTuesday(clubAId);
+        blockEveryTuesday(clubBId);
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Integer>> results = new ArrayList<>();
+            for (long clubId : new long[]{clubAId, clubBId}) {
+                results.add(pool.submit(() -> {
+                    go.await();
+                    return given().contentType(ContentType.JSON).body(block(2, "18:00", "20:00", 60))
+                            .when().post(blocksUrl(clubId, coachId))
+                            .then().extract().statusCode();
+                }));
+            }
+            go.countDown();
+            assertEquals(610, results.get(0).get() + results.get(1).get());
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, activeBlocks());
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN)})
+    void removingABlock_waitsForABookingInProgress_andKeepsItsSlot() throws Exception {
+        long blockId = createTuesdayBlock(clubAId);
+        long slotId = slotsOf(coachId).get(0).getId();
+        CountDownLatch booked = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> booking = pool.submit(() -> QuarkusTransaction.requiringNew().run(() -> {
+                Booking held = Booking.create(lessonSlotRepository.findById(slotId, LockModeType.PESSIMISTIC_WRITE),
+                        (short) 1, LessonType.SINGLES, 10000L, PaymentMode.PIX, BookingStatus.HELD, user(ADMIN));
+                held.setGuestName("Aluno");
+                bookingRepository.persistAndFlush(held);
+                booked.countDown();
+                try {
+                    Thread.sleep(800);
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+            }));
+            booked.await();
+
+            given().when().delete(blockUrl(clubAId, blockId)).then().statusCode(204);
+            booking.get();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(LessonSlotStatus.OPEN, slotStatus(slotId));
+        assertEquals(11, lessonSlotRepository.count("coach.id = ?1 and status = ?2", coachId, LessonSlotStatus.REMOVED));
     }
 
     @Test

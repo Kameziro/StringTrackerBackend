@@ -147,6 +147,12 @@ public class ScheduleFixtures {
         return slot;
     }
 
+    /** Apaga do limite de reservas sem pagamento o que testes anteriores deixaram para este aluno. */
+    public void forgetHolds(User student) {
+        bookingRepository.update("holdExpiresAt = null, status = ?1 where studentUser.id = ?2 and status in (?3, ?4)",
+                BookingStatus.CANCELLED, student.getId(), BookingStatus.HELD, BookingStatus.EXPIRED);
+    }
+
     /** Reserva Pix de singles (R$ 90) na vaga 1 do horário, com o pagamento no estado dado. */
     public Booking pixBooking(LessonSlot slot, User student, BookingStatus status, PaymentStatus paymentStatus,
                               String providerOrderId) {

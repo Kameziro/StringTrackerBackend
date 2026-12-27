@@ -96,7 +96,7 @@ class LessonBookingResourceTest {
         when(mercadoPago.createOrder(anyString(), anyString(), any()))
                 .thenAnswer(call -> pixOrder("ORD-" + UUID.randomUUID()));
         QuarkusTransaction.requiringNew().run(() -> {
-            fixtures.user(STUDENT);
+            fixtures.forgetHolds(fixtures.user(STUDENT));
             fixtures.user(OTHER);
             Club club = fixtures.connectPayments(fixtures.club("Reserva Clube"), NOW.plus(Duration.ofDays(30)));
             Coach coach = fixtures.coach();
@@ -333,7 +333,7 @@ class LessonBookingResourceTest {
     @Test
     @TestSecurity(user = STUDENT)
     @JwtSecurity(claims = {@Claim(key = "sub", value = STUDENT)})
-    void providerDown_returns503AndLeavesNoHeldBookingNorPayment() {
+    void providerDown_returns503AndFreesTheSlot() {
         when(mercadoPago.createOrder(anyString(), anyString(), any())).thenThrow(new ProcessingException("timeout"));
 
         given().contentType(ContentType.JSON).body(hold(slotId, "SINGLES", null))
@@ -341,8 +341,11 @@ class LessonBookingResourceTest {
                 .then().statusCode(503)
                 .body(equalTo("Não foi possível gerar o Pix. Tente novamente"));
 
-        assertTrue(bookingsOf(slotId).isEmpty());
-        assertEquals(0, paymentRepository.count("booking.lessonSlot.id", slotId));
+        BookingRow failed = bookingsOf(slotId).get(0);
+        assertEquals(BookingStatus.EXPIRED, failed.status());
+        // O provedor pode ter criado o pedido sem conseguir responder: a cobrança segue marcada para conferência.
+        assertEquals(PaymentStatus.EXPIRED, paymentOf(failed.id()).getStatus());
+        assertEquals(NOW.plus(Duration.ofMinutes(1)), paymentOf(failed.id()).getNextCheckAt());
         // O horário continua livre para a próxima tentativa.
         doReturn(pixOrder("ORD-RETRY")).when(mercadoPago).createOrder(anyString(), anyString(), any());
         given().contentType(ContentType.JSON).body(hold(slotId, "SINGLES", null))

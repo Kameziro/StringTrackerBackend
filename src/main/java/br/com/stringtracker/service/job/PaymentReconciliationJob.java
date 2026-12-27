@@ -31,7 +31,7 @@ public class PaymentReconciliationJob {
         reconcileDue();
     }
 
-    /** Cada pagamento numa transação própria: um que falha não impede os outros. Devolve quantos examinou. */
+    /** Cada pagamento em separado: um que falha não impede os outros. Devolve quantos examinou. */
     public int reconcileDue() {
         List<Long> due = paymentRepository.listBookingIdsToCheck(clock.instant(), BATCH);
         for (long bookingId : due) {

@@ -309,6 +309,14 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
 - `groupId` omitido/null → notifica jogadores da mesma categoria (push Expo).
 - `groupId` preenchido → notifica só membros; o organizador precisa ser membro do grupo.
 
+### Reserva de aula com Pix
+
+`POST /api/lessons/bookings` segura a vaga por 10 minutos e devolve o Pix.
+
+- **Limite por aluno:** no máximo 2 reservas aguardando pagamento ao mesmo tempo. Quem deixou 3 vencerem sem pagar nas últimas 24 horas também espera. Nos dois casos a resposta é `422` com a mensagem em texto. Reserva paga não conta, nem a que falhou no Mercado Pago.
+- **Mercado Pago fora da transação:** a reserva é gravada, o provedor é chamado e só então o Pix é salvo. Se a chamada fica sem resposta, a vaga é liberada na hora e a conciliação (a cada minuto) repete a criação com a mesma chave para achar o pedido: ele é cancelado ou, se foi pago, devolvido.
+- **Blocos semanais:** dois blocos do mesmo professor não podem se cruzar, nem em clubes diferentes (`409`). Nos cruzamentos que já existiam, só os horários em conflito deixam de abrir.
+
 ### Mídia (público)
 
 `GET /api/media/{objectKey}` lê a foto do armazenamento S3 e devolve. Aceita:
