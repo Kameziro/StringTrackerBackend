@@ -13,5 +13,6 @@ public class CreateGroupRequest {
 
     @NotBlank
     @Size(min = 2, max = 120)
+    @SingleLine
     private String name;
 }

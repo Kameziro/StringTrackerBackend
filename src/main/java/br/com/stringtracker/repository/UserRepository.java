@@ -3,6 +3,7 @@ package br.com.stringtracker.repository;
 import br.com.stringtracker.model.User;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.LockModeType;
 
 import java.util.List;
 import java.util.Locale;
@@ -42,5 +43,10 @@ public class UserRepository implements PanacheRepository<User> {
 
     public List<User> findByCategoryAndCity(int category, Long cityId) {
         return list("active = true and category = ?1 and city.id = ?2", category, cityId);
+    }
+
+    /** Trava o usuário até o fim da transação: os limites por usuário são conferidos um pedido por vez. */
+    public User lock(User user) {
+        return findById(user.getId(), LockModeType.PESSIMISTIC_WRITE);
     }
 }

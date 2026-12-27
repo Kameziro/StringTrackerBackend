@@ -10,7 +10,11 @@ import br.com.stringtracker.service.ObjectStorage;
 import io.quarkus.security.Authenticated;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -38,9 +42,13 @@ public class GroupResource {
     GroupService groupService;
 
     @GET
-    public List<GroupResponse> list(@QueryParam("mine") boolean mine) {
+    public List<GroupResponse> list(
+            @QueryParam("mine") boolean mine,
+            @QueryParam("page") @DefaultValue("0") @Min(0) @Max(100_000) int page,
+            @QueryParam("size") @DefaultValue("100") @Min(1) @Max(100) int size
+    ) {
         var user = currentUserService.requireCurrentUser();
-        return mine ? groupService.listMine(user) : groupService.listAll(user);
+        return mine ? groupService.listMine(user, page, size) : groupService.listAll(user, page, size);
     }
 
     @GET
@@ -53,6 +61,14 @@ public class GroupResource {
     public Response create(@Valid CreateGroupRequest request) {
         GroupResponse created = groupService.create(currentUserService.requireCurrentUser(), request);
         return Response.status(Response.Status.CREATED).entity(created).build();
+    }
+
+    @DELETE
+    @Path("/{id}")
+    @Consumes(MediaType.WILDCARD)
+    public Response delete(@PathParam("id") Long id) {
+        groupService.delete(currentUserService.requireCurrentUser(), id);
+        return Response.noContent().build();
     }
 
     @POST

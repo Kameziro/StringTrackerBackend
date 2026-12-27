@@ -203,6 +203,22 @@ class OpenGameCancelAndLeaveResourceTest {
         given().when().post("/api/games/999999999/cancel").then().statusCode(404);
     }
 
+    // Retirar
+
+    @Test
+    @TestSecurity(user = ORGANIZER)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ORGANIZER)})
+    void organizerRemovesAPlayer_whoLeavesTheInterestedList() {
+        long gameId = futureGame();
+
+        given().when().delete("/api/games/%d/players/%d".formatted(gameId, userId(INTERESTED)))
+                .then().statusCode(200)
+                .body("interests.userId", not(hasItem((int) userId(INTERESTED))))
+                .body("interestedCount", equalTo(1));
+        given().when().delete("/api/games/%d/players/%d".formatted(gameId, userId(INTERESTED)))
+                .then().statusCode(404);
+    }
+
     // Desistir
 
     @Test
