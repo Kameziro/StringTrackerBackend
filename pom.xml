@@ -188,6 +188,8 @@
                 <version>${surefire-plugin.version}</version>
                 <configuration>
                     <systemPropertyVariables>
+                        <!-- O Testcontainers pede por padrão a API 1.32, que o Docker 29 não aceita mais. -->
+                        <api.version>1.44</api.version>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                         <maven.home>${maven.home}</maven.home>
                     </systemPropertyVariables>
