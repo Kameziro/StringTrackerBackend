@@ -13,15 +13,13 @@ import br.com.stringtracker.repository.PlayerGroupRepository;
 import br.com.stringtracker.repository.UserRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
@@ -47,6 +45,9 @@ public class GroupService {
 
     @Inject
     AfterCommitExecutor afterCommit;
+
+    @Inject
+    ImageUploadService imageUploads;
 
     public List<GroupResponse> listAll(User user, int page, int size) {
         return toResponses(playerGroupRepository.listOrdered(page, size), user);
@@ -165,55 +166,42 @@ public class GroupService {
         return getDetail(actor, groupId);
     }
 
-    @Transactional
     public GroupDetailResponse uploadImage(
             User user,
             Long groupId,
             ObjectStorage.GroupImageKind kind,
             FileUpload file
     ) {
-        if (file == null || file.size() <= 0) {
-            throw new BadRequestException("Envie um arquivo de imagem no campo file");
-        }
-        PlayerGroup group = requireGroup(groupId);
-        GroupMember me = requireMembership(group, user);
-        if (me.getRole() != GroupRole.ADMIN && me.getRole() != GroupRole.MODERATOR) {
+        return imageUploads.upload(file,
+                () -> {
+                    requireImageEditor(requireGroup(groupId), user);
+                    return user.getId();
+                },
+                (data, size) -> objectStorage.uploadGroupImage(groupId, kind, data, size),
+                url -> {
+                    // Com a linha travada, dois envios ao mesmo tempo não deixam uma foto sem dono.
+                    PlayerGroup group = playerGroupRepository.find("active = true and id = ?1", groupId)
+                            .withLock(LockModeType.PESSIMISTIC_WRITE).firstResultOptional()
+                            .orElseThrow(() -> new NotFoundException("Grupo não encontrado"));
+                    requireImageEditor(group, user);
+                    String previousUrl;
+                    if (kind == ObjectStorage.GroupImageKind.AVATAR) {
+                        previousUrl = group.getAvatarUrl();
+                        group.setAvatarUrl(url);
+                    } else {
+                        previousUrl = group.getBannerUrl();
+                        group.setBannerUrl(url);
+                    }
+                    return new ImageUploadService.Saved<>(getDetail(user, groupId), previousUrl);
+                });
+    }
+
+    private void requireImageEditor(PlayerGroup group, User user) {
+        GroupRole role = requireMembership(group, user).getRole();
+        if (role != GroupRole.ADMIN && role != GroupRole.MODERATOR) {
             throw new ForbiddenException(
                     "Só administradores ou moderadores podem alterar a imagem do grupo");
         }
-
-        String previousUrl = kind == ObjectStorage.GroupImageKind.AVATAR
-                ? group.getAvatarUrl()
-                : group.getBannerUrl();
-        String previousKey = objectStorage.extractObjectKey(previousUrl);
-
-        try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            String url = objectStorage.uploadGroupImage(
-                    group.getId(),
-                    kind,
-                    in,
-                    file.size(),
-                    file.contentType()
-            );
-            if (kind == ObjectStorage.GroupImageKind.AVATAR) {
-                group.setAvatarUrl(url);
-            } else {
-                group.setBannerUrl(url);
-            }
-        } catch (IOException e) {
-            throw new BadRequestException("Não foi possível ler a imagem enviada");
-        }
-
-        String newKey = objectStorage.extractObjectKey(
-                kind == ObjectStorage.GroupImageKind.AVATAR
-                        ? group.getAvatarUrl()
-                        : group.getBannerUrl()
-        );
-        if (previousKey != null && newKey != null && !previousKey.equals(newKey)) {
-            objectStorage.deleteObjectIfPresent(previousUrl);
-        }
-
-        return getDetail(user, groupId);
     }
 
     public PlayerGroup requireGroup(Long id) {

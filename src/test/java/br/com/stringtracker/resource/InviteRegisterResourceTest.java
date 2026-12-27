@@ -110,6 +110,27 @@ class InviteRegisterResourceTest {
     }
 
     @Test
+    void register_callsTheIdentityProviderWithoutAnOpenTransaction() {
+        AtomicBoolean insideTransaction = new AtomicBoolean();
+        when(admin.createUser(anyString(), anyString(), any())).thenAnswer(call -> {
+            insideTransaction.compareAndSet(false, QuarkusTransaction.isActive());
+            return Response.created(java.net.URI.create("http://kc/users/" + keycloakId)).build();
+        });
+        when(tokens.passwordGrant(anyString(), anyString(), anyString(), anyString())).thenAnswer(call -> {
+            insideTransaction.compareAndSet(false, QuarkusTransaction.isActive());
+            return new KeycloakTokenClient.TokenResponse(fakeJwt(keycloakId), 300, "refresh-token", 1800, "Bearer");
+        });
+        String token = seedInvite(unique("sem.transacao") + "@example.com", InviteKind.COACH, newClub(),
+                Instant.now().plus(Duration.ofDays(1)));
+
+        register(token, """
+                {"name":"Marta Professora","password":"segredo1","cityId":1}
+                """).statusCode(201);
+
+        assertFalse(insideTransaction.get());
+    }
+
+    @Test
     void register_clubAdminInvite_createsTheAccountWithTheInviteEmail_andMakesThemAdmin() {
         Club club = newClub();
         String email = unique("novo.admin") + "@example.com";

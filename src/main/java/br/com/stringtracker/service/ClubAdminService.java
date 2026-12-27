@@ -13,16 +13,15 @@ import br.com.stringtracker.repository.ClubAdminRepository;
 import br.com.stringtracker.repository.ClubPhotoRepository;
 import br.com.stringtracker.repository.ClubRepository;
 import br.com.stringtracker.repository.InviteRepository;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.NotFoundException;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -57,6 +56,12 @@ public class ClubAdminService {
     @Inject
     ObjectStorage storage;
 
+    @Inject
+    ImageUploadService imageUploads;
+
+    @Inject
+    CurrentUserService currentUser;
+
     @Transactional
     public ClubProfileResponse getProfile(long clubId) {
         access.requireClubAdmin(clubId);
@@ -79,43 +84,56 @@ public class ClubAdminService {
         return toProfile(club);
     }
 
-    @Transactional
     public ClubProfileResponse uploadLogo(long clubId, FileUpload file) {
-        access.requireClubAdmin(clubId);
-        Club club = requireClub(clubId);
-        String previousUrl = club.getLogoUrl();
-        String url = upload(clubId, ObjectStorage.ClubImageKind.LOGO, file);
-        club.setLogoUrl(url);
-        // O logo reaproveita a chave quando a extensão não muda; apagar o anterior apagaria o novo.
-        String previousKey = storage.extractObjectKey(previousUrl);
-        if (previousKey != null && !previousKey.equals(storage.extractObjectKey(url))) {
-            storage.deleteObjectIfPresent(previousUrl);
-        }
-        return toProfile(club);
+        return imageUploads.upload(file,
+                () -> {
+                    access.requireClubAdmin(clubId);
+                    requireClub(clubId);
+                    return currentUser.requireCurrentUser().getId();
+                },
+                (data, size) -> storage.uploadClubImage(clubId, ObjectStorage.ClubImageKind.LOGO, data, size),
+                url -> {
+                    Club club = lockClub(clubId);
+                    access.requireClubAdmin(clubId);
+                    String previousUrl = club.getLogoUrl();
+                    club.setLogoUrl(url);
+                    return new ImageUploadService.Saved<>(toProfile(club), previousUrl);
+                });
     }
 
-    @Transactional
     public ClubPhotoResponse addPhoto(long clubId, FileUpload file) {
-        access.requireClubAdmin(clubId);
-        Club club = requireClub(clubId);
-        List<ClubPhoto> photos = photoRepository.listByClub(clubId);
-        if (photos.size() >= MAX_PHOTOS) {
-            throw new BusinessRuleException("Limite de 10 fotos atingido");
-        }
-        String url = upload(clubId, ObjectStorage.ClubImageKind.PHOTO, file);
-        int position = photos.isEmpty() ? 0 : photos.get(photos.size() - 1).getPosition() + 1;
-        ClubPhoto photo = ClubPhoto.create(club, url, position);
-        photoRepository.persist(photo);
-        return ClubPhotoResponse.from(photo, storage);
+        return imageUploads.upload(file,
+                () -> {
+                    access.requireClubAdmin(clubId);
+                    requireClub(clubId);
+                    requireRoomForPhoto(photoRepository.listByClub(clubId));
+                    return currentUser.requireCurrentUser().getId();
+                },
+                (data, size) -> storage.uploadClubImage(clubId, ObjectStorage.ClubImageKind.PHOTO, data, size),
+                url -> {
+                    // O clube travado põe em fila os envios simultâneos: o limite vale na hora de gravar.
+                    Club club = lockClub(clubId);
+                    access.requireClubAdmin(clubId);
+                    List<ClubPhoto> photos = photoRepository.listByClub(clubId);
+                    requireRoomForPhoto(photos);
+                    int position = photos.isEmpty() ? 0 : photos.get(photos.size() - 1).getPosition() + 1;
+                    ClubPhoto photo = ClubPhoto.create(club, url, position);
+                    photoRepository.persist(photo);
+                    return new ImageUploadService.Saved<>(ClubPhotoResponse.from(photo, storage), null);
+                });
     }
 
-    @Transactional
     public void removePhoto(long clubId, long photoId) {
-        access.requireClubAdmin(clubId);
-        ClubPhoto photo = photoRepository.findByIdAndClub(photoId, clubId)
-                .orElseThrow(() -> new NotFoundException("Foto não encontrada"));
-        photo.markExcluded();
-        storage.deleteObjectIfPresent(photo.getUrl());
+        String url = QuarkusTransaction.requiringNew().call(() -> {
+            access.requireClubAdmin(clubId);
+            // Travada para apagar o objeto certo se o LegacyPhotoJob estiver trocando a URL.
+            ClubPhoto photo = photoRepository.find("id = ?1 and club.id = ?2 and active = true", photoId, clubId)
+                    .withLock(LockModeType.PESSIMISTIC_WRITE).firstResultOptional()
+                    .orElseThrow(() -> new NotFoundException("Foto não encontrada"));
+            photo.markExcluded();
+            return photo.getUrl();
+        });
+        storage.deleteObjectIfPresent(url);
     }
 
     @Transactional
@@ -155,19 +173,20 @@ public class ClubAdminService {
                 .orElseThrow(() -> new NotFoundException("Clube não encontrado"));
     }
 
-    private ClubProfileResponse toProfile(Club club) {
-        return ClubProfileResponse.from(club, photoRepository.listByClub(club.getId()), storage);
+    private Club lockClub(long clubId) {
+        return clubRepository.find("id = ?1 and active = true", clubId)
+                .withLock(LockModeType.PESSIMISTIC_WRITE).firstResultOptional()
+                .orElseThrow(() -> new NotFoundException("Clube não encontrado"));
     }
 
-    private String upload(long clubId, ObjectStorage.ClubImageKind kind, FileUpload file) {
-        if (file == null || file.size() <= 0) {
-            throw new BadRequestException("Envie um arquivo de imagem no campo file");
+    private static void requireRoomForPhoto(List<ClubPhoto> photos) {
+        if (photos.size() >= MAX_PHOTOS) {
+            throw new BusinessRuleException("Limite de 10 fotos atingido");
         }
-        try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            return storage.uploadClubImage(clubId, kind, in, file.size(), file.contentType());
-        } catch (IOException e) {
-            throw new BadRequestException("Não foi possível ler a imagem enviada");
-        }
+    }
+
+    private ClubProfileResponse toProfile(Club club) {
+        return ClubProfileResponse.from(club, photoRepository.listByClub(club.getId()), storage);
     }
 
     private static String blankToNull(String value) {

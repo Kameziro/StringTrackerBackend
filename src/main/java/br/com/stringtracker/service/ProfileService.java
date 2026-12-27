@@ -18,14 +18,13 @@ import br.com.stringtracker.repository.DeviceTokenRepository;
 import br.com.stringtracker.repository.UserRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +56,9 @@ public class ProfileService {
     @Inject
     ObjectStorage objectStorage;
 
+    @Inject
+    ImageUploadService imageUploads;
+
     @Transactional
     public ProfileResponse updateProfile(User user, UpdateProfileRequest request) {
         User managed = userRepository.findByIdOptional(user.getId())
@@ -76,35 +78,27 @@ public class ProfileService {
         return ProfileResponse.from(user, objectStorage);
     }
 
-    @Transactional
     public ProfileResponse uploadAvatar(User user, FileUpload file) {
-        if (file == null || file.size() <= 0) {
-            throw new BadRequestException("Envie um arquivo de imagem no campo file");
-        }
-        User managed = userRepository.findByIdOptional(user.getId())
+        long userId = user.getId();
+        return imageUploads.upload(file,
+                () -> requireActive(userId, LockModeType.NONE).getId(),
+                (data, size) -> objectStorage.uploadUserAvatar(userId, data, size),
+                url -> {
+                    // Com a linha travada, dois envios ao mesmo tempo não deixam uma foto sem dono.
+                    User managed = requireActive(userId, LockModeType.PESSIMISTIC_WRITE);
+                    String previousUrl = managed.getAvatarUrl();
+                    managed.setAvatarUrl(url);
+                    return new ImageUploadService.Saved<>(ProfileResponse.from(managed, objectStorage), previousUrl);
+                });
+    }
+
+    private User requireActive(long userId, LockModeType lock) {
+        User user = userRepository.find("id", userId).withLock(lock).firstResultOptional()
                 .orElseThrow(() -> new NotFoundException("User not found"));
-
-        String previousUrl = managed.getAvatarUrl();
-        String previousKey = objectStorage.extractObjectKey(previousUrl);
-        String contentType = file.contentType();
-        try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            String publicUrl = objectStorage.uploadUserAvatar(
-                    managed.getId(),
-                    in,
-                    file.size(),
-                    contentType
-            );
-            managed.setAvatarUrl(publicUrl);
-        } catch (IOException e) {
-            throw new BadRequestException("Não foi possível ler a imagem enviada");
+        if (!user.isActive()) {
+            throw new ForbiddenException("Conta desativada");
         }
-
-        String newKey = objectStorage.extractObjectKey(managed.getAvatarUrl());
-        // mesmo object key = sobrescrito no armazenamento — não apagar o arquivo novo
-        if (previousKey != null && newKey != null && !previousKey.equals(newKey)) {
-            objectStorage.deleteObjectIfPresent(previousUrl);
-        }
-        return ProfileResponse.from(managed, objectStorage);
+        return user;
     }
 
     @Transactional

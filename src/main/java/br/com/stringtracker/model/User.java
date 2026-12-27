@@ -14,6 +14,8 @@ import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
+// Grava só as colunas alteradas: uma edição do perfil não desfaz o que mudou em outra coluna nesse meio-tempo.
+@DynamicUpdate
 @Entity
 @Table(name = "users", uniqueConstraints = {
         @UniqueConstraint(name = "uk_users_keycloak_id", columnNames = "keycloak_id"),
@@ -21,8 +23,6 @@ import java.time.Instant;
 })
 @Getter
 @Setter
-// Grava só o que mudou: salvar o perfil não pode desfazer uma confirmação de e-mail feita ao mesmo tempo.
-@DynamicUpdate
 @NoArgsConstructor
 public class User extends BaseEntity {
 
@@ -49,7 +49,7 @@ public class User extends BaseEntity {
     @Column(name = "available_today_at")
     private Instant availableTodayAt;
 
-    /** Caminho da foto na API: /api/media/users/{id}/avatar.ext?v=... */
+    /** Caminho da foto na API: /api/media/users/{id}/avatar/{uuid}.ext?v=... */
     @Column(name = "avatar_url", length = 512)
     private String avatarUrl;
 
