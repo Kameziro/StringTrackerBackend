@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Fotos num serviço compatível com S3: Cloudflare R2 em produção, S3Mock (docker-compose.yml) em desenvolvimento. */
 @ApplicationScoped
@@ -59,6 +60,11 @@ public class ObjectStorage {
     private static final String LEGACY_AVATAR_PREFIX = "/api/media/avatars/";
     /** URLs antigas apontavam direto para o bucket do MinIO; o nome do bucket atual pode ser outro. */
     private static final String LEGACY_BUCKET_MARKER = "/padelmatch-avatars/";
+
+    /** Só as chaves que os métodos de upload abaixo gravam. */
+    private static final Pattern OBJECT_KEY = Pattern.compile(
+            "(users/\\d{1,19}/avatar|groups/\\d{1,19}/(avatar|banner)|clubs/\\d{1,19}/(logo|photos/[0-9a-f-]{36}))"
+                    + "\\.(jpg|jpeg|png|webp)");
 
     public enum GroupImageKind {
         AVATAR("avatar"),
@@ -161,8 +167,11 @@ public class ObjectStorage {
         return MEDIA_PREFIX + objectKey + "?v=" + System.currentTimeMillis();
     }
 
-    /** 404 se a foto não existe; 503 se o armazenamento não respondeu (a foto pode existir). */
+    /** 404 se a foto não existe ou a chave não é de foto; 503 se o armazenamento não respondeu (a foto pode existir). */
     public StoredImage open(String objectKey) {
+        if (!OBJECT_KEY.matcher(objectKey).matches()) {
+            throw new NotFoundException("Arquivo não encontrado");
+        }
         try {
             ResponseInputStream<GetObjectResponse> object = client.getObject(get -> get.bucket(bucket).key(objectKey));
             String type = object.response().contentType();

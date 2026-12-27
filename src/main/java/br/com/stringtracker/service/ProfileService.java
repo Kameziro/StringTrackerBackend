@@ -27,6 +27,11 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class ProfileService {
@@ -103,22 +108,26 @@ public class ProfileService {
     public List<AvailabilitySlotResponse> replaceAvailability(User user, UpdateAvailabilityRequest request) {
         User managed = userRepository.findByIdOptional(user.getId())
                 .orElseThrow(() -> new NotFoundException("User not found"));
+        Set<Long> clubIds = request.getSlots().stream()
+                .map(UpdateAvailabilityRequest.AvailabilitySlotRequest::getClubId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Club> clubs = clubRepository.listActiveByIds(clubIds).stream()
+                .collect(Collectors.toMap(Club::getId, Function.identity()));
+        if (clubs.size() < clubIds.size()) {
+            throw new NotFoundException("Club not found");
+        }
         availabilitySlotRepository.deleteByUser(managed);
         for (UpdateAvailabilityRequest.AvailabilitySlotRequest slotReq : request.getSlots()) {
             if (!slotReq.getEndTime().isAfter(slotReq.getStartTime())) {
                 throw new BadRequestException("endTime must be after startTime");
-            }
-            Club club = null;
-            if (slotReq.getClubId() != null) {
-                club = clubRepository.findActiveById(slotReq.getClubId())
-                        .orElseThrow(() -> new NotFoundException("Club not found"));
             }
             AvailabilitySlot slot = AvailabilitySlot.create(
                     managed,
                     slotReq.getDayOfWeek(),
                     slotReq.getStartTime(),
                     slotReq.getEndTime(),
-                    club
+                    slotReq.getClubId() == null ? null : clubs.get(slotReq.getClubId())
             );
             availabilitySlotRepository.persist(slot);
         }

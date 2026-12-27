@@ -24,6 +24,6 @@ public class DeviceTokenRepository implements PanacheRepository<DeviceToken> {
         if (userIds == null || userIds.isEmpty()) {
             return List.of();
         }
-        return list("active = true and user.id in ?1", userIds);
+        return list("active = true and user.active = true and user.id in ?1", userIds);
     }
 }

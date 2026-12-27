@@ -2,6 +2,7 @@ package br.com.stringtracker.resource;
 
 import br.com.stringtracker.dto.ClubResponse;
 import br.com.stringtracker.repository.ClubRepository;
+import br.com.stringtracker.service.CurrentUserService;
 import io.quarkus.security.Authenticated;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
@@ -19,8 +20,12 @@ public class ClubResource {
     @Inject
     ClubRepository clubRepository;
 
+    @Inject
+    CurrentUserService currentUserService;
+
     @GET
     public List<ClubResponse> list() {
+        currentUserService.requireCurrentUser();
         return clubRepository.listAllActive().stream()
                 .map(ClubResponse::from)
                 .toList();

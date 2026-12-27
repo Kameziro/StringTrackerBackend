@@ -322,6 +322,26 @@ class InviteServiceTest {
         assertThrows(NotFoundException.class, () -> invites.accept("token-that-was-never-issued"));
     }
 
+    @Test
+    @TestSecurity(user = INVITER)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = INVITER)})
+    void lineBreaksInAnOldClubName_doNotReachTheEmail() {
+        String name = unique("Clube");
+        long clubId = QuarkusTransaction.requiringNew().call(() -> {
+            Club club = Club.create(name + "\r\nBcc: alguem@example.com\u2028fim");
+            clubRepository.persist(club);
+            return club.getId();
+        });
+        String email = unique("coach") + "@example.com";
+
+        invites.inviteCoach(clubId, email);
+
+        Mail sent = mailbox.getMailsSentTo(email).get(0);
+        String shownName = name + " Bcc: alguem@example.com fim";
+        assertEquals("Convite para dar aulas no " + shownName, sent.getSubject());
+        assertTrue(sent.getText().startsWith("Você foi convidado para ser professor no " + shownName + ".\n\n"));
+    }
+
     private long newClub() {
         return QuarkusTransaction.requiringNew().call(() -> {
             Club club = Club.create(unique("Convite Clube"));

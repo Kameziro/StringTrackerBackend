@@ -36,8 +36,9 @@ public class GroupMemberRepository implements PanacheRepository<GroupMember> {
         return count("active = true and group = ?1", group);
     }
 
+    /** Quem recebe os avisos do grupo: contas desativadas ficam de fora. */
     public List<Long> findMemberUserIds(PlayerGroup group) {
-        return findByGroup(group).stream()
+        return list("active = true and user.active = true and group = ?1", group).stream()
                 .map(m -> m.getUser().getId())
                 .toList();
     }

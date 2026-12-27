@@ -107,6 +107,17 @@ class ClubAdminResourceTest {
     @Test
     @TestSecurity(user = ADMIN_A)
     @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
+    void lineBreakInTheName_returns400() {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"name\":\"Clube\\nBcc: x\"}")
+                .when().put("/api/admin/clubs/%d/profile".formatted(clubAId))
+                .then().statusCode(400);
+    }
+
+    @Test
+    @TestSecurity(user = ADMIN_A)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = ADMIN_A)})
     void blankAddressAndWhatsapp_clearTheFields() {
         given()
                 .contentType(ContentType.JSON)

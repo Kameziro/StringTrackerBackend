@@ -11,6 +11,10 @@ public record StudentSummaryResponse(long id, String name, String emailHint) {
 
     static String maskEmail(String email) {
         int at = email.indexOf('@');
-        return at <= 1 ? email : email.charAt(0) + "***" + email.substring(at);
+        if (at < 0) {
+            return "***";
+        }
+        // Com uma letra só antes do @, mostrá-la entregaria o endereço inteiro.
+        return (at > 1 ? email.substring(0, 1) : "") + "***" + email.substring(at);
     }
 }

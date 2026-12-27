@@ -18,6 +18,7 @@ public class CreateOpenGameRequest {
 
     @NotBlank
     @Size(max = 120)
+    @SingleLine
     private String place;
 
     @NotNull

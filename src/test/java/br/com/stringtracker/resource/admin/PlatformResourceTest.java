@@ -100,6 +100,17 @@ class PlatformResourceTest {
     @Test
     @TestSecurity(user = PLATFORM)
     @JwtSecurity(claims = {@Claim(key = "sub", value = PLATFORM)})
+    void createClub_withALineBreakInTheName_returns400() {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"name\":\"Clube %s\\r\\nBcc: x\",\"cityId\":%d}".formatted(UUID.randomUUID(), CITY_ID))
+                .when().post("/api/platform/clubs")
+                .then().statusCode(400);
+    }
+
+    @Test
+    @TestSecurity(user = PLATFORM)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = PLATFORM)})
     void createClub_withUnknownCityOrBlankName_returns400() {
         given()
                 .contentType(ContentType.JSON)

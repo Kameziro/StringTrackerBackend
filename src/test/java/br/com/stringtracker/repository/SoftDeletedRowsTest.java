@@ -204,6 +204,21 @@ class SoftDeletedRowsTest {
     }
 
     @Test
+    void deactivatedAccounts_receiveNoPush() {
+        User stays = newUser(5);
+        User deactivated = newUser(5);
+        PlayerGroup group = PlayerGroup.create(unique("group"), stays);
+        DeviceToken staysToken = DeviceToken.create(stays, unique("ExponentPushToken"), "ios");
+        persist(stays, deactivated, group, GroupMember.create(group, stays), GroupMember.create(group, deactivated),
+                staysToken, DeviceToken.create(deactivated, unique("ExponentPushToken"), "ios"));
+        softDelete(deactivated);
+
+        assertEquals(List.of(stays.getId()), groupMemberRepository.findMemberUserIds(group));
+        assertEquals(List.of(staysToken.getId()),
+                ids(deviceTokenRepository.findByUserIds(List.of(stays.getId(), deactivated.getId()))));
+    }
+
+    @Test
     void namesOfDeletedClubsAndGroups_canBeReused() {
         User user = newUser(4);
         Club deletedClub = Club.create(unique("club"));

@@ -172,7 +172,7 @@ public class InviteService {
         Invite invite = Invite.create(
                 hash(token), email, kind, club, currentUserService.requireCurrentUser(), expiresAt);
         inviteRepository.persist(invite);
-        return new Issued(invite.getId(), email, club.getName(), expiresAt, urlTemplate.replace("{token}", token));
+        return new Issued(invite.getId(), email, singleLine(club.getName()), expiresAt, urlTemplate.replace("{token}", token));
     }
 
     private void linkAdmin(Club club, User user) {
@@ -205,6 +205,11 @@ public class InviteService {
             throw new InviteUnavailableException("Convite expirado. Peça um novo ao clube");
         }
         return invite;
+    }
+
+    /** Clubes antigos podem ter quebra de linha no nome, que no e-mail viraria outro cabeçalho ou parágrafo. */
+    private static String singleLine(String name) {
+        return name.replaceAll("[\\p{Cc}\\u2028\\u2029]+", " ").trim();
     }
 
     private static String subject(InviteKind kind, String clubName) {

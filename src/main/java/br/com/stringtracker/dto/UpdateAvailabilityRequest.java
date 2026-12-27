@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -17,8 +18,8 @@ import java.util.List;
 public class UpdateAvailabilityRequest {
 
     @NotNull
-    @Valid
-    private List<AvailabilitySlotRequest> slots;
+    @Size(max = 50)
+    private List<@NotNull @Valid AvailabilitySlotRequest> slots;
 
     @Data
     @NoArgsConstructor

@@ -7,6 +7,8 @@ import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 
@@ -90,6 +92,40 @@ class ObjectStorageTest {
 
         assertThrows(NotFoundException.class, () -> storage.open("users/10/avatar.jpg"));
         assertDoesNotThrow(() -> storage.deleteObjectIfPresent(url));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "users/1/avatar.gif",
+            "users/1/other.jpg",
+            "users/1/../2/avatar.jpg",
+            "users/1\n2026-01-01 INFO entrada forjada/avatar.jpg",
+            "users/1/avatar.jpg\n",
+            "groups/1/logo.png",
+            "clubs/1/photos/1.png",
+            "outros/1/avatar.jpg"
+    })
+    void keysTheApiNeverWrites_areNotFoundWithoutAskingTheStorage(String objectKey) {
+        // Com o armazenamento fora do ar, uma chave que chegasse até ele daria 503.
+        ObjectStorage down = storageAt("http://localhost:1");
+
+        assertThrows(NotFoundException.class, () -> down.open(objectKey));
+        down.close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "users/1/avatar.jpg",
+            "groups/22/avatar.png",
+            "groups/22/banner.webp",
+            "clubs/333/logo.jpeg",
+            "clubs/333/photos/0b6f7a52-5a0e-4d5e-9d0e-3f1f6c1b2a34.webp"
+    })
+    void keysTheApiWrites_reachTheStorage(String objectKey) {
+        ObjectStorage down = storageAt("http://localhost:1");
+
+        assertThrows(ServiceUnavailableException.class, () -> down.open(objectKey));
+        down.close();
     }
 
     @Test
