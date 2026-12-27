@@ -264,7 +264,7 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`, `REMOVED` (retirado pelo organ
 | `GET` | `/api/games` | Abertos visíveis: mesma categoria e cidade sem grupo **ou** jogos dos grupos do usuário. `page` e `size` opcionais (padrão e máximo 100) |
 | `GET` | `/api/games?mine=true` | Jogos que o usuário organizou ou nos quais está, do mais novo para o mais antigo. Mesma paginação |
 | `POST` | `/api/games` | Ver payload abaixo |
-| `GET` | `/api/games/{id}` | Organizador, quem está no jogo e, até ele terminar, a mesma categoria e cidade (ou o grupo). Senão, `404` |
+| `GET` | `/api/games/{id}` | Organizador, quem está no jogo e, até ele terminar, a mesma categoria e cidade (ou o grupo). Senão, `404`. Fora da lista de abertos, quem não está no jogo recebe `interests` vazio |
 | `POST` | `/api/games/{id}/interest` | Mesma categoria/cidade; se o jogo for de grupo, precisa ser membro. Até 10 jogos futuros por jogador |
 | `POST` | `/api/games/{id}/decline` | |
 | `POST` | `/api/games/{id}/confirm` | Só o organizador |

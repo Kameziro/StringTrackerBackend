@@ -1,6 +1,7 @@
 package br.com.stringtracker.service;
 
 import br.com.stringtracker.client.ExpoPushClient;
+import br.com.stringtracker.client.ExpoPushClient.ExpoPushErrors;
 import br.com.stringtracker.client.ExpoPushClient.ExpoPushMessage;
 import br.com.stringtracker.client.ExpoPushClient.ExpoPushResponse;
 import br.com.stringtracker.client.ExpoPushClient.ExpoPushTicket;
@@ -10,6 +11,7 @@ import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.rest.client.inject.RestClient;
 import org.jboss.logging.Logger;
 
@@ -19,6 +21,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Push pela API do Expo. O envio acontece depois do commit, fora da thread da requisição e sem conexão do banco
@@ -32,6 +35,7 @@ public class ExpoPushService {
     /** Máximo de mensagens que o Expo aceita por requisição. */
     private static final int CHUNK_SIZE = 100;
     private static final String DEVICE_NOT_REGISTERED = "DeviceNotRegistered";
+    private static final String SEVERAL_PROJECTS = "PUSH_TOO_MANY_EXPERIENCE_IDS";
 
     private record Device(Long id, String token) {
     }
@@ -95,7 +99,7 @@ public class ExpoPushService {
 
     /**
      * Envia um lote. O Expo recusa o lote inteiro por causa de um só token (de outro app, por exemplo): nesse caso
-     * ele é dividido até isolar o problema, e os outros aparelhos recebem o aviso.
+     * ele é dividido, e os outros aparelhos recebem o aviso.
      */
     private void sendChunk(List<Device> chunk, String title, String body, Map<String, Object> data,
                            List<Long> unregistered) {
@@ -106,15 +110,43 @@ public class ExpoPushService {
             collectUnregistered(chunk, expoPushClient.send(messages), unregistered);
         } catch (WebApplicationException ex) {
             if (ex.getResponse().getStatus() == 400 && chunk.size() > 1) {
-                int middle = chunk.size() / 2;
-                sendChunk(chunk.subList(0, middle), title, body, data, unregistered);
-                sendChunk(chunk.subList(middle, chunk.size()), title, body, data, unregistered);
+                for (List<Device> part : split(chunk, ex.getResponse())) {
+                    sendChunk(part, title, body, data, unregistered);
+                }
                 return;
             }
             LOG.warnf(ex, "Failed to send Expo push to %d devices", chunk.size());
         } catch (RuntimeException ex) {
             LOG.warnf(ex, "Failed to send Expo push to %d devices", chunk.size());
         }
+    }
+
+    /**
+     * Divide um lote recusado: um lote por projeto, quando o Expo diz de qual é cada token, para poucos tokens de
+     * fora não multiplicarem as requisições. Sem essa informação, ao meio.
+     */
+    private static List<List<Device>> split(List<Device> chunk, Response refusal) {
+        Map<String, String> projects = projectsByToken(refusal);
+        Map<String, List<Device>> parts = chunk.stream()
+                .collect(Collectors.groupingBy(device -> projects.getOrDefault(device.token(), "")));
+        if (parts.size() > 1) {
+            return List.copyOf(parts.values());
+        }
+        int middle = chunk.size() / 2;
+        return List.of(chunk.subList(0, middle), chunk.subList(middle, chunk.size()));
+    }
+
+    private static Map<String, String> projectsByToken(Response refusal) {
+        Map<String, String> projects = new HashMap<>();
+        try {
+            refusal.readEntity(ExpoPushErrors.class).errors().stream()
+                    .filter(error -> SEVERAL_PROJECTS.equals(error.code()))
+                    .forEach(error -> error.details().forEach((project, tokens) ->
+                            ((List<?>) tokens).forEach(token -> projects.put(String.valueOf(token), project))));
+        } catch (RuntimeException ex) {
+            LOG.debug("Unexpected Expo error body", ex);
+        }
+        return projects;
     }
 
     /** A resposta traz um ticket por mensagem, na mesma ordem. */

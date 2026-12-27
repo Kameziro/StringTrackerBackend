@@ -164,8 +164,6 @@ public class ProfileService {
     /** O aparelho deixa de receber os avisos deste usuário. Token desconhecido ou de outra pessoa não muda nada. */
     @Transactional
     public void removeDeviceToken(User user, RemoveDeviceTokenRequest request) {
-        deviceTokenRepository.findByToken(request.getExpoPushToken().trim())
-                .filter(token -> Objects.equals(token.getUser().getId(), user.getId()))
-                .ifPresent(DeviceToken::markExcluded);
+        deviceTokenRepository.excludeOf(user, request.getExpoPushToken().trim(), Instant.now());
     }
 }

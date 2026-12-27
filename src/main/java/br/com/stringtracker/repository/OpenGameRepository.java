@@ -40,7 +40,7 @@ public class OpenGameRepository implements PanacheRepository<OpenGame> {
     public List<OpenGame> findOpenVisibleTo(User user, int category, Long cityId, Instant now, int page, int size) {
         return find(WITH_DETAILS + """
                 g.active = true and g.status = ?1 and g.startsAt > ?5 and (
-                  (g.group is null and g.category = ?2 and oc.id = ?3)
+                  (g.group is null and g.category = ?2 and g.city.id = ?3)
                   or (g.group is not null and g.group.id in (
                     select gm.group.id from GroupMember gm where gm.active = true and gm.user = ?4
                   ))

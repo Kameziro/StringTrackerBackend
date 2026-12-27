@@ -44,6 +44,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -283,6 +284,33 @@ class OpenGamePublishingTest {
         for (OpenGameStatus status : OpenGameStatus.values()) {
             open(game(NEIGHBOR, status, tomorrow(), null)).statusCode(200);
         }
+    }
+
+    @Test
+    void outsideTheOpenList_onlyWhoTakesPartSeesTheNamesOfThePlayers() {
+        open(game(NEIGHBOR, OpenGameStatus.OPEN, tomorrow(), null, FAR_AWAY)).statusCode(200)
+                .body("interests.userName", contains(FAR_AWAY));
+
+        for (OpenGameStatus status : List.of(OpenGameStatus.FULL, OpenGameStatus.CONFIRMED)) {
+            long gameId = game(NEIGHBOR, status, tomorrow(), null, FAR_AWAY);
+            open(gameId).statusCode(200).body("interests", hasSize(0)).body("interestedCount", equalTo(1));
+            given().when().post("/api/games/%d/decline".formatted(gameId)).then().statusCode(200)
+                    .body("interests", hasSize(0));
+            open(game(NEIGHBOR, status, tomorrow(), null, FAR_AWAY, ME)).body("interests", hasSize(2));
+        }
+        open(game(NEIGHBOR, OpenGameStatus.OPEN, Instant.now().minusSeconds(60), null, FAR_AWAY)).statusCode(200)
+                .body("interests", hasSize(0));
+    }
+
+    @Test
+    void theGameStaysInItsCity_whenTheOrganizerMoves() {
+        long gameId = game(NEIGHBOR, OpenGameStatus.OPEN, tomorrow(), null);
+        QuarkusTransaction.requiringNew().run(() -> player(NEIGHBOR, OTHER_CITY_ID));
+
+        open(gameId).statusCode(200);
+        given().when().get("/api/games").then().statusCode(200).body("id", hasItem((int) gameId));
+        given().contentType(ContentType.JSON).when().post("/api/games/%d/interest".formatted(gameId))
+                .then().statusCode(200);
     }
 
     @Test

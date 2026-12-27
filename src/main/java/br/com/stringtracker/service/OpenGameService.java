@@ -147,7 +147,7 @@ public class OpenGameService {
      * usuários (lugar, nomes, grupo): só os dados do jogo e o nome do clube, se for um clube cadastrado.
      */
     private String newGameText(OpenGame game) {
-        String where = game.atRegisteredClub() ? game.getClub().getName() : game.getOrganizer().getCity().getName();
+        String where = game.atRegisteredClub() ? game.getClub().getName() : game.getCity().getName();
         return "%s%dª categoria · %s · %s".formatted(
                 game.isGroupScoped() ? "No seu grupo · " : "", game.getCategory(), where, when(game));
     }
@@ -170,12 +170,13 @@ public class OpenGameService {
     public OpenGameResponse get(User user, Long id) {
         OpenGame game = requireGame(id);
         requireVisible(game, user);
-        return toResponse(game);
+        return toResponseFor(user, game);
     }
 
     /**
      * Quem pode ver o jogo: o organizador, quem está nele e, até ele terminar, o público a que se destina (o grupo
-     * ou a categoria na cidade), que foi avisado por push. Completo, confirmado ou cancelado, o link continua abrindo.
+     * ou a categoria na cidade), que foi avisado por push. Completo, confirmado ou cancelado, o link continua abrindo,
+     * mas sem os nomes de quem joga (ver {@link #toResponseFor}).
      */
     private void requireVisible(OpenGame game, User user) {
         if (Objects.equals(game.getOrganizer().getId(), user.getId())
@@ -189,13 +190,13 @@ public class OpenGameService {
     private boolean isInAudience(OpenGame game, User user) {
         return game.isGroupScoped()
                 ? groupService.isMember(game.getGroup(), user)
-                : Objects.equals(user.getCategory(), game.getCategory()) && sameCityAsOrganizer(game, user);
+                : Objects.equals(user.getCategory(), game.getCategory()) && isInCityOf(game, user);
     }
 
-    private static boolean sameCityAsOrganizer(OpenGame game, User user) {
+    private static boolean isInCityOf(OpenGame game, User user) {
         return user.getCity() != null
-                && game.getOrganizer().getCity() != null
-                && Objects.equals(user.getCity().getId(), game.getOrganizer().getCity().getId());
+                && game.getCity() != null
+                && Objects.equals(user.getCity().getId(), game.getCity().getId());
     }
 
     /** Entrar num jogo com vaga. Repetir o pedido de quem já está dentro não muda nada nem avisa de novo. */
@@ -217,7 +218,7 @@ public class OpenGameService {
             if (user.getCategory() == null || user.getCategory() != game.getCategory()) {
                 throw new BadRequestException("Categoria incompatível com o jogo");
             }
-            if (!sameCityAsOrganizer(game, user)) {
+            if (!isInCityOf(game, user)) {
                 throw new BadRequestException("Só jogadores da mesma cidade podem aceitar este jogo");
             }
         }
@@ -278,7 +279,7 @@ public class OpenGameService {
                     return created;
                 });
         if (!interest.getStatus().isIn()) {
-            return toResponse(game);
+            return toResponseFor(user, game);
         }
         releaseSeat(game, interest, GameInterestStatus.DECLINED);
         if (takeOrganizerPush(interest)) {
@@ -289,7 +290,7 @@ public class OpenGameService {
                     expoPushService.gameData(game.getId())
             );
         }
-        return toResponse(game);
+        return toResponseFor(user, game);
     }
 
     /**
@@ -469,6 +470,22 @@ public class OpenGameService {
 
     private OpenGameResponse toResponse(OpenGame game) {
         return OpenGameResponse.from(game, gameInterestRepository.findByGame(game));
+    }
+
+    /**
+     * O jogo como esta pessoa o vê: quem está de fora só vê os nomes dos jogadores enquanto o jogo está na lista de
+     * abertos; depois disso, só quantos são.
+     */
+    private OpenGameResponse toResponseFor(User user, OpenGame game) {
+        List<GameInterest> interests = gameInterestRepository.findByGame(game);
+        OpenGameResponse response = OpenGameResponse.from(game, interests);
+        boolean listed = game.getStatus() == OpenGameStatus.OPEN && game.getStartsAt().isAfter(clock.instant());
+        boolean takesPart = Objects.equals(game.getOrganizer().getId(), user.getId()) || interests.stream()
+                .anyMatch(i -> i.getStatus().isIn() && Objects.equals(i.getUser().getId(), user.getId()));
+        if (!listed && !takesPart) {
+            response.setInterests(List.of());
+        }
+        return response;
     }
 
     private List<OpenGameResponse> toResponses(List<OpenGame> games) {

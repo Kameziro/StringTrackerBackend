@@ -8,8 +8,11 @@ import br.com.stringtracker.model.DeviceToken;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.repository.DeviceTokenRepository;
 import br.com.stringtracker.support.ScheduleFixtures;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.rest.client.reactive.QuarkusRestClientBuilder;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -18,6 +21,9 @@ import org.eclipse.microprofile.rest.client.inject.RestClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -181,6 +188,48 @@ class ExpoPushServiceTest {
 
         assertEquals(tokens.stream().filter(token -> !token.equals(refused)).sorted().toList(),
                 delivered.stream().flatMap(List::stream).sorted().toList());
+    }
+
+    /** Com o cliente HTTP de verdade, para a leitura do corpo do erro também ser conferida. */
+    @Test
+    void devicesOfAnotherProject_goInTheirOwnRequest() throws Exception {
+        List<String> tokens = register(40);
+        List<String> foreign = IntStream.range(0, 40).filter(i -> i % 5 == 0).mapToObj(tokens::get).toList();
+        List<String> own = tokens.stream().filter(token -> !foreign.contains(token)).toList();
+        ObjectMapper json = new ObjectMapper();
+        AtomicInteger requests = new AtomicInteger();
+        HttpServer expo = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        expo.createContext("/", exchange -> {
+            requests.incrementAndGet();
+            List<String> sent = new ArrayList<>();
+            json.readTree(exchange.getRequestBody()).forEach(message -> sent.add(message.get("to").asText()));
+            boolean mixed = sent.stream().anyMatch(own::contains) && sent.stream().anyMatch(foreign::contains);
+            if (!mixed) {
+                delivered.add(sent);
+            }
+            byte[] body = json.writeValueAsBytes(mixed
+                    ? Map.of("errors", List.of(Map.of("code", "PUSH_TOO_MANY_EXPERIENCE_IDS", "message", "m",
+                            "details", Map.of("@a/app", own, "@b/app", foreign))))
+                    : Map.of("data", sent.stream().map(token -> Map.of("status", "ok", "id", "1")).toList()));
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(mixed ? 400 : 200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        expo.start();
+        ExpoPushService bean = ClientProxy.unwrap(service);
+        ExpoPushClient injected = bean.expoPushClient;
+        bean.expoPushClient = QuarkusRestClientBuilder.newBuilder()
+                .baseUri(URI.create("http://localhost:" + expo.getAddress().getPort())).build(ExpoPushClient.class);
+        try {
+            push();
+        } finally {
+            bean.expoPushClient = injected;
+            expo.stop(0);
+        }
+
+        assertEquals(3, requests.get());
+        assertEquals(tokens.stream().sorted().toList(), delivered.stream().flatMap(List::stream).sorted().toList());
     }
 
     @Test

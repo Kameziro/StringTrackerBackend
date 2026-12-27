@@ -36,7 +36,7 @@ class OpenGamePlaceMigrationTest {
             String schemaBefore = connection.getSchema();
             connection.setSchema(SCHEMA);
             try {
-                sql.execute("INSERT INTO users (id, keycloak_id, name, email) VALUES (900, 'k', 'n', 'e')");
+                sql.execute("INSERT INTO users (id, keycloak_id, name, email, city_id) VALUES (900, 'k', 'n', 'e', 5564)");
                 club(sql, 901, "Digitado");
                 club(sql, 902, "Com Administrador");
                 club(sql, 903, "Com Disponibilidade");
@@ -60,7 +60,7 @@ class OpenGamePlaceMigrationTest {
                 assertEquals(List.of("Digitado"), column(sql, "SELECT name FROM clubs WHERE NOT active"));
                 assertEquals(List.of(), column(sql, """
                         SELECT g.id FROM open_games g JOIN clubs c ON c.id = g.club_id WHERE g.place <> c.name"""));
-                assertEquals(List.of("8"), column(sql, "SELECT count(*) FROM open_games"));
+                assertEquals(List.of("8"), column(sql, "SELECT count(*) FROM open_games WHERE city_id = 5564"));
             } finally {
                 sql.execute("DROP SCHEMA " + SCHEMA + " CASCADE");
                 connection.setSchema(schemaBefore);

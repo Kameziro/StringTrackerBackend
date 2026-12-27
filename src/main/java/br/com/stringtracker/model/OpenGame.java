@@ -30,6 +30,11 @@ public class OpenGame extends BaseEntity {
     @JoinColumn(name = "club_id")
     private Club club;
 
+    /** Cidade do organizador quando publicou: o jogo não muda de público se ele mudar de cidade depois. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "city_id")
+    private City city;
+
     /** Lugar como o organizador digitou. */
     @Column(nullable = false)
     private String place;
@@ -78,6 +83,7 @@ public class OpenGame extends BaseEntity {
     ) {
         OpenGame game = new OpenGame();
         game.organizer = organizer;
+        game.city = organizer.getCity();
         game.club = club;
         game.place = place;
         game.startsAt = startsAt;

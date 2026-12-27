@@ -31,6 +31,16 @@ public interface ExpoPushClient {
     record ExpoPushTicket(String status, Map<String, Object> details) {
     }
 
+    /** Resposta de uma requisição recusada inteira. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ExpoPushErrors(List<ExpoPushError> errors) {
+    }
+
+    /** Em PUSH_TOO_MANY_EXPERIENCE_IDS, {@code details} traz os tokens de cada projeto do Expo. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ExpoPushError(String code, Map<String, Object> details) {
+    }
+
     record ExpoPushMessage(
             String to,
             String title,
