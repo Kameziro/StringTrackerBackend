@@ -13,8 +13,8 @@ import java.io.InputStream;
 
 /**
  * Proxy público de mídia (RN Image não envia Authorization).
- * Paths: users/{id}/avatar.*, groups/{id}/avatar.*, groups/{id}/banner.*,
- * clubs/{id}/logo.*, clubs/{id}/photos/{uuid}.*
+ * Paths: users/{id}/avatar/{uuid}.*, groups/{id}/avatar/{uuid}.*, groups/{id}/banner/{uuid}.*,
+ * clubs/{id}/logo/{uuid}.*, clubs/{id}/gallery/{uuid}.* e os do formato anterior, até serem convertidos.
  */
 @Path("/api/media")
 @PermitAll

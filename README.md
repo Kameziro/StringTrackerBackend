@@ -289,10 +289,10 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
 
 `GET /api/media/{objectKey}` lê a foto do armazenamento S3 e devolve. Aceita:
 
-- `users/{id}/avatar.{jpg\|jpeg\|png\|webp}`
-- `groups/{id}/avatar.*` e `groups/{id}/banner.*`
-- `clubs/{id}/logo.*` e `clubs/{id}/photos/{uuid}.*`
-- legado: `avatars/users/...`
+- `users/{id}/avatar/{uuid}.{jpg\|png\|webp}`
+- `groups/{id}/avatar/{uuid}.*` e `groups/{id}/banner/{uuid}.*`
+- `clubs/{id}/logo/{uuid}.*` e `clubs/{id}/gallery/{uuid}.*`
+- formato antigo, até ser convertido: `users/{id}/avatar.*`, `groups/{id}/avatar.*`, `groups/{id}/banner.*`, `clubs/{id}/logo.*`, `clubs/{id}/photos/{uuid}.*` e `avatars/users/...`
 
 `404` se a foto não existe; `503` se o armazenamento não respondeu.
 
@@ -300,7 +300,11 @@ Cache: `Cache-Control: public, max-age=3600`.
 
 O `avatarUrl` / `bannerUrl` devolvido pela API aponta para esse proxy (mesmo host), por exemplo:
 
-`/api/media/users/1/avatar.webp?v=…`
+`/api/media/users/1/avatar/0b6f7a52-5a0e-4d5e-9d0e-3f1f6c1b2a34.webp?v=…`
+
+**Envio:** cada foto nova ganha uma chave nova, e a anterior é apagada depois que a URL nova é gravada. O tipo vem do conteúdo (JPEG, PNG ou WebP; outro ou corrompido dá `400`), e a foto é gravada sem metadados (local, data, aparelho), só com a orientação. Cada usuário envia até 40 fotos por hora (`media.uploads-per-hour`); acima disso, `422`.
+
+**Fotos antigas:** o `LegacyPhotoJob` as converte aos poucos, um minuto depois de a API subir e a cada hora. `MEDIA_LEGACY_CONVERSION_EVERY=off` desliga. Foto que não existe mais ou não é uma imagem válida fica como está, com um aviso no log.
 
 ## Erros HTTP comuns
 
@@ -385,7 +389,7 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 Em produção as fotos ficam num bucket **privado** do R2. A API lê e grava com um token que só acessa esse bucket e serve as imagens em `/api/media/...`; nada precisa ser público no Cloudflare.
 
-Cada ambiente tem o seu bucket e o seu token. As fotos são gravadas pelo id (`users/1/avatar.png`), então dois bancos no mesmo bucket trocariam as fotos um do outro.
+Cada ambiente tem o seu bucket e o seu token. As fotos ficam em pastas com o id (`users/1/avatar/`), então dois bancos no mesmo bucket misturariam as fotos um do outro.
 
 | Ambiente | Bucket | Onde ficam as chaves |
 |----------|--------|----------------------|

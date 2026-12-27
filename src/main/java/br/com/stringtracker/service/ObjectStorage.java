@@ -22,12 +22,12 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -45,13 +45,6 @@ public class ObjectStorage {
             "image/webp"
     );
 
-    private static final Map<String, String> EXT_BY_TYPE = Map.of(
-            "image/jpeg", "jpg",
-            "image/jpg", "jpg",
-            "image/png", "png",
-            "image/webp", "webp"
-    );
-
     private static final long MAX_BYTES = 5L * 1024 * 1024;
 
     /** Prefixo relativo servido por {@code MediaResource}. */
@@ -61,29 +54,45 @@ public class ObjectStorage {
     /** URLs antigas apontavam direto para o bucket do MinIO; o nome do bucket atual pode ser outro. */
     private static final String LEGACY_BUCKET_MARKER = "/padelmatch-avatars/";
 
-    /** Só as chaves que os métodos de upload abaixo gravam. */
-    private static final Pattern OBJECT_KEY = Pattern.compile(
-            "(users/\\d{1,19}/avatar|groups/\\d{1,19}/(avatar|banner)|clubs/\\d{1,19}/(logo|photos/[0-9a-f-]{36}))"
-                    + "\\.(jpg|jpeg|png|webp)");
+    private static final String UUID_PATTERN = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+    private static final String CURRENT_KEY =
+            "(users/\\d{1,19}/avatar|groups/\\d{1,19}/(avatar|banner)|clubs/\\d{1,19}/(logo|gallery))/"
+                    + UUID_PATTERN + "\\.(jpg|png|webp)";
+    /** Formato anterior, lido até o {@code LegacyPhotoJob} converter as fotos. */
+    private static final String LEGACY_KEY =
+            "(users/\\d{1,19}/avatar|groups/\\d{1,19}/(avatar|banner)|clubs/\\d{1,19}/(logo|photos/" + UUID_PATTERN + "))"
+                    + "\\.(jpg|jpeg|png|webp)";
+    /** Só as chaves que os métodos de upload abaixo gravam ou já gravaram. */
+    private static final Pattern OBJECT_KEY = Pattern.compile(CURRENT_KEY + "|" + LEGACY_KEY);
 
     public enum GroupImageKind {
         AVATAR("avatar"),
         BANNER("banner");
 
-        private final String fileStem;
+        private final String folder;
 
-        GroupImageKind(String fileStem) {
-            this.fileStem = fileStem;
+        GroupImageKind(String folder) {
+            this.folder = folder;
         }
 
-        public String fileStem() {
-            return fileStem;
+        public String folder() {
+            return folder;
         }
     }
 
     public enum ClubImageKind {
-        LOGO,
-        PHOTO
+        LOGO("logo"),
+        PHOTO("gallery");
+
+        private final String folder;
+
+        ClubImageKind(String folder) {
+            this.folder = folder;
+        }
+
+        public String folder() {
+            return folder;
+        }
     }
 
     /** Foto aberta para leitura; quem recebe fecha {@code data}. */
@@ -130,41 +139,16 @@ public class ObjectStorage {
         client.close();
     }
 
-    public String uploadUserAvatar(long userId, InputStream data, long size, String contentType) {
-        String ext = validateAndExt(contentType, size);
-        String objectKey = "users/" + userId + "/avatar." + ext;
-        putObject(objectKey, data, size, normalizeContentType(contentType));
-        return MEDIA_PREFIX + objectKey + "?v=" + System.currentTimeMillis();
+    public String uploadUserAvatar(long userId, InputStream data, long size) {
+        return upload("users/" + userId + "/avatar", data, size);
     }
 
-    public String uploadGroupImage(
-            long groupId,
-            GroupImageKind kind,
-            InputStream data,
-            long size,
-            String contentType
-    ) {
-        String ext = validateAndExt(contentType, size);
-        String objectKey = "groups/" + groupId + "/" + kind.fileStem() + "." + ext;
-        putObject(objectKey, data, size, normalizeContentType(contentType));
-        return MEDIA_PREFIX + objectKey + "?v=" + System.currentTimeMillis();
+    public String uploadGroupImage(long groupId, GroupImageKind kind, InputStream data, long size) {
+        return upload("groups/" + groupId + "/" + kind.folder(), data, size);
     }
 
-    /** O logo tem chave fixa por clube; cada foto da galeria ganha uma chave nova. */
-    public String uploadClubImage(
-            long clubId,
-            ClubImageKind kind,
-            InputStream data,
-            long size,
-            String contentType
-    ) {
-        String ext = validateAndExt(contentType, size);
-        String objectKey = switch (kind) {
-            case LOGO -> "clubs/" + clubId + "/logo." + ext;
-            case PHOTO -> "clubs/" + clubId + "/photos/" + UUID.randomUUID() + "." + ext;
-        };
-        putObject(objectKey, data, size, normalizeContentType(contentType));
-        return MEDIA_PREFIX + objectKey + "?v=" + System.currentTimeMillis();
+    public String uploadClubImage(long clubId, ClubImageKind kind, InputStream data, long size) {
+        return upload("clubs/" + clubId + "/" + kind.folder(), data, size);
     }
 
     /** 404 se a foto não existe ou a chave não é de foto; 503 se o armazenamento não respondeu (a foto pode existir). */
@@ -247,12 +231,32 @@ public class ObjectStorage {
         return MEDIA_PREFIX + key + suffix;
     }
 
-    private void putObject(String objectKey, InputStream data, long size, String contentType) {
+    /** Cada envio ganha uma chave nova, que não dá para adivinhar pelo id. */
+    private String upload(String folder, InputStream data, long size) {
+        if (size <= 0 || size > MAX_BYTES) {
+            throw new BadRequestException("A imagem deve ter no máximo 5 MB");
+        }
+        ImageCleaner.CleanImage image = ImageCleaner.clean(read(data, (int) size));
+        String objectKey = folder + "/" + UUID.randomUUID() + "." + image.extension();
+        putObject(objectKey, image);
+        return MEDIA_PREFIX + objectKey + "?v=" + System.currentTimeMillis();
+    }
+
+    private static byte[] read(InputStream data, int size) {
+        try {
+            return data.readNBytes(size);
+        } catch (IOException e) {
+            throw new BadRequestException("Não foi possível ler a imagem enviada");
+        }
+    }
+
+    private void putObject(String objectKey, ImageCleaner.CleanImage image) {
         try {
             // Em memória (até MAX_BYTES), para o SDK poder repetir o envio se a conexão cair.
-            RequestBody body = RequestBody.fromBytes(data.readNBytes((int) size));
-            client.putObject(put -> put.bucket(bucket).key(objectKey).contentType(contentType), body);
-        } catch (IOException | SdkException e) {
+            RequestBody body = RequestBody.fromContentProvider(
+                    () -> new ByteArrayInputStream(image.data()), image.data().length, image.contentType());
+            client.putObject(put -> put.bucket(bucket).key(objectKey).contentType(image.contentType()), body);
+        } catch (SdkException e) {
             LOG.errorf(e, "Falha ao enviar ao armazenamento: %s", objectKey);
             throw new InternalServerErrorException("Falha ao salvar a imagem");
         }
@@ -261,23 +265,5 @@ public class ObjectStorage {
     private static String stripQuery(String value) {
         int query = value.indexOf('?');
         return query >= 0 ? value.substring(0, query) : value;
-    }
-
-    private static String normalizeContentType(String contentType) {
-        return contentType.toLowerCase(Locale.ROOT).split(";")[0].trim();
-    }
-
-    private static String validateAndExt(String contentType, long size) {
-        if (contentType == null || contentType.isBlank()) {
-            throw new BadRequestException("Content-Type da imagem é obrigatório");
-        }
-        String normalized = normalizeContentType(contentType);
-        if (!ALLOWED_CONTENT_TYPES.contains(normalized)) {
-            throw new BadRequestException("Use JPEG, PNG ou WebP");
-        }
-        if (size <= 0 || size > MAX_BYTES) {
-            throw new BadRequestException("A imagem deve ter no máximo 5 MB");
-        }
-        return EXT_BY_TYPE.get(normalized);
     }
 }

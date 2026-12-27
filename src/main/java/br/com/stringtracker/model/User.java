@@ -10,9 +10,12 @@ import jakarta.persistence.UniqueConstraint;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 
+// Grava só as colunas alteradas: uma edição do perfil não desfaz o que mudou em outra coluna nesse meio-tempo.
+@DynamicUpdate
 @Entity
 @Table(name = "users", uniqueConstraints = {
         @UniqueConstraint(name = "uk_users_keycloak_id", columnNames = "keycloak_id"),
@@ -46,7 +49,7 @@ public class User extends BaseEntity {
     @Column(name = "available_today_at")
     private Instant availableTodayAt;
 
-    /** Caminho da foto na API: /api/media/users/{id}/avatar.ext?v=... */
+    /** Caminho da foto na API: /api/media/users/{id}/avatar/{uuid}.ext?v=... */
     @Column(name = "avatar_url", length = 512)
     private String avatarUrl;
 

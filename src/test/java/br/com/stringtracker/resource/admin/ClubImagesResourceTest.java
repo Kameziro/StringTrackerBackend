@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -91,7 +92,7 @@ class ClubImagesResourceTest {
     /** Armazenamento simulado: devolve uma URL de mídia por upload e converte URLs como o real. */
     private ObjectStorage installStorageMock() {
         ObjectStorage storage = Mockito.mock(ObjectStorage.class);
-        when(storage.uploadClubImage(anyLong(), any(), any(), anyLong(), anyString()))
+        when(storage.uploadClubImage(anyLong(), any(), any(), anyLong()))
                 .thenAnswer(call -> "/api/media/clubs/%d/%s.jpg".formatted(call.getArgument(0), UUID.randomUUID()));
         when(storage.toClientMediaUrl(anyString())).thenAnswer(call -> call.getArgument(0));
         when(storage.extractObjectKey(anyString()))
@@ -115,8 +116,8 @@ class ClubImagesResourceTest {
                     .then().statusCode(201)
                     .body("id", notNullValue())
                     .body("url", startsWith("/api/media/clubs/%d/".formatted(clubAId)));
-            verify(storage).uploadClubImage(eq(clubAId), eq(ClubImageKind.PHOTO), any(), eq((long) bytes.length), eq(file[1]));
         }
+        verify(storage, times(3)).uploadClubImage(eq(clubAId), eq(ClubImageKind.PHOTO), any(), anyLong());
 
         given()
                 .when().get("/api/admin/clubs/%d/profile".formatted(clubAId))
@@ -165,7 +166,7 @@ class ClubImagesResourceTest {
                 .then().statusCode(422)
                 .body(equalTo("Limite de 10 fotos atingido"));
 
-        verify(storage, never()).uploadClubImage(anyLong(), any(), any(), anyLong(), anyString());
+        verify(storage, never()).uploadClubImage(anyLong(), any(), any(), anyLong());
     }
 
     @Test
@@ -227,8 +228,8 @@ class ClubImagesResourceTest {
                 .then().statusCode(200)
                 .extract().path("logoUrl");
 
-        verify(storage).uploadClubImage(eq(clubAId), eq(ClubImageKind.LOGO), any(), eq(1L), eq("image/jpeg"));
-        verify(storage).uploadClubImage(eq(clubAId), eq(ClubImageKind.LOGO), any(), eq(2L), eq("image/jpeg"));
+        verify(storage).uploadClubImage(eq(clubAId), eq(ClubImageKind.LOGO), any(), eq(1L));
+        verify(storage).uploadClubImage(eq(clubAId), eq(ClubImageKind.LOGO), any(), eq(2L));
         verify(storage).deleteObjectIfPresent(first);
         given()
                 .when().get("/api/admin/clubs/%d/profile".formatted(clubAId))
@@ -269,6 +270,6 @@ class ClubImagesResourceTest {
                 .when().delete("/api/admin/clubs/%d/photos/1".formatted(clubBId))
                 .then().statusCode(403);
 
-        verify(storage, never()).uploadClubImage(anyLong(), any(), any(), anyLong(), anyString());
+        verify(storage, never()).uploadClubImage(anyLong(), any(), any(), anyLong());
     }
 }
