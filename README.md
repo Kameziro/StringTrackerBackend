@@ -366,7 +366,16 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 - **Por conta (Keycloak):** depois de 10 senhas erradas a conta fica bloqueada por 1 minuto; se os erros continuam, bloqueia de novo, por até 15 minutos. Quem já está logado continua. Durante o bloqueio, a senha certa também recebe `Usuário ou senha inválidos`: o Keycloak não revela que a conta está bloqueada.
 - **Realm que já existe:** o `--import-realm` só vale na primeira subida, então o serviço `keycloak-config` aplica essas opções a cada deploy (`keycloak/apply-realm-settings.sh`). Mudou um valor, mude também nos JSON do realm. Confira com `docker compose -f docker-compose.prod.yml logs keycloak-config`.
-- **Por IP (Nginx):** `login`, `register` e `email-available` aceitam 30 chamadas por minuto, com folga de 20; acima disso, `429`. O painel do clube chama a API a partir da própria VPS e fica fora desse limite. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+- **Por IP (Nginx):** acima do limite a resposta é `429`. Em IPv6 conta o prefixo `/64`, que é o que cada cliente recebe. O painel do clube chama a API a partir da própria VPS e fica fora desses limites. Se o IP da VPS mudar, atualize o bloco `geo` em `deploy/nginx/padel.kameziro.com.br.conf`.
+
+| Rotas | Limite | Folga |
+| --- | --- | --- |
+| `login`, `register`, `email-available` | 30 por minuto | 20 |
+| outras de `/api/auth`, `/api/invites`, webhook e envio de fotos | 5 por segundo | 100 |
+| `/api/media` (fotos) | 20 por segundo | 200 |
+
+- **Corpo da requisição (Nginx):** até 64 KB; só as rotas de envio de foto aceitam 10 MB. Uma rota nova que receba arquivo precisa entrar na `location` delas.
+- **Cache de fotos (Nginx):** as fotos ficam até 1 hora em `/var/cache/nginx-padel-media` (500 MB no máximo), então uma foto apagada ainda pode abrir pelo link antigo durante esse tempo.
 
 ### CI/CD
 
