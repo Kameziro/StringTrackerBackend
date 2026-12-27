@@ -1,7 +1,9 @@
 package br.com.stringtracker.repository;
 
+import br.com.stringtracker.model.User;
 import br.com.stringtracker.model.schedule.Booking;
 import br.com.stringtracker.model.schedule.BookingStatus;
+import br.com.stringtracker.model.schedule.PaymentStatus;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.LockModeType;
@@ -52,9 +54,42 @@ public class BookingRepository implements PanacheRepository<Booking> {
                 .withLock(LockModeType.PESSIMISTIC_WRITE).firstResultOptional();
     }
 
-    /** Trava a linha de uma reserva já carregada e relê o estado dela do banco, para não decidir sobre uma leitura velha. */
-    public void reloadForUpdate(Booking booking) {
-        getEntityManager().refresh(booking, LockModeType.PESSIMISTIC_WRITE);
+    /**
+     * Trava a linha do aluno até o fim da transação: as reservas dele são contadas e criadas uma por vez. É uma consulta,
+     * e não {@code EntityManager.lock}, porque ela vira FOR NO KEY UPDATE: o FOR UPDATE do outro também seguraria quem
+     * grava uma reserva manual para o mesmo aluno, e os dois se travariam (deadlock).
+     */
+    public void lockStudent(User student) {
+        getEntityManager().createQuery("select u from User u where u.id = :id", User.class)
+                .setParameter("id", student.getId())
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getSingleResult();
+    }
+
+    /** Reservas do aluno ainda aguardando o Pix, dentro do prazo. */
+    public long countOpenHolds(long studentUserId, Instant now) {
+        return count("studentUser.id = ?1 and active = true and status = ?2 and holdExpiresAt >= ?3",
+                studentUserId, BookingStatus.HELD, now);
+    }
+
+    /**
+     * Reservas do aluno cujo prazo acabou entre {@code since} e {@code now} sem pagamento. Só contam as que tiveram o
+     * Pix entregue: a que falhou no provedor não é culpa do aluno, nem a que ele pagou tarde e foi devolvida.
+     */
+    public long countUnpaidHolds(long studentUserId, Instant since, Instant now) {
+        return getEntityManager().createQuery("""
+                        select count(p) from Payment p join p.booking b
+                        where b.studentUser.id = :studentId and b.active = true and p.pixCopiaECola is not null
+                          and b.holdExpiresAt >= :since and p.status in :unpaid
+                          and (b.status = :expired or (b.status = :held and b.holdExpiresAt < :now))
+                        """, Long.class)
+                .setParameter("studentId", studentUserId)
+                .setParameter("since", since)
+                .setParameter("now", now)
+                .setParameter("unpaid", List.of(PaymentStatus.PENDING, PaymentStatus.EXPIRED))
+                .setParameter("expired", BookingStatus.EXPIRED)
+                .setParameter("held", BookingStatus.HELD)
+                .getSingleResult();
     }
 
     /** Reserva ativa travada até o fim da transação: é o lock do agregado antes de mexer no pagamento. */

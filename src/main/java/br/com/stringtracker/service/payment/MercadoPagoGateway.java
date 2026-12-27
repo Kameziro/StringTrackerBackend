@@ -32,6 +32,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -42,7 +47,12 @@ import java.util.function.Supplier;
 public class MercadoPagoGateway implements PaymentGateway {
 
     private static final Duration TOKEN_RENEWAL_MARGIN = Duration.ofMinutes(5);
+    /** Quanto um pedido espera a renovação de token já em curso no mesmo clube: um pouco mais que o timeout do provedor. */
+    private static final Duration RENEWAL_WAIT = Duration.ofSeconds(20);
     private static final String NOT_CONNECTED_MESSAGE = "O clube não tem conta de recebimento conectada";
+    private static final String UNAVAILABLE_MESSAGE = "O Mercado Pago não respondeu. Tente novamente";
+
+    private final ConcurrentMap<Long, ReentrantLock> renewals = new ConcurrentHashMap<>();
 
     @Inject
     @RestClient
@@ -108,46 +118,79 @@ public class MercadoPagoGateway implements PaymentGateway {
     }
 
     @Override
-    public ClubCredentials refreshIfNeeded(Club club) {
+    public void requireConnected(Club club) {
         if (club.getPaymentStatus() != ClubPaymentStatus.CONNECTED || club.getMpAccessTokenEnc() == null) {
             throw new BusinessRuleException(NOT_CONNECTED_MESSAGE);
         }
+    }
+
+    @Override
+    public ClubCredentials refreshIfNeeded(Club club) {
+        requireConnected(club);
         if (!expiresSoon(club)) {
             return new ClubCredentials(tokenCipher.decrypt(club.getMpAccessTokenEnc()));
         }
-        // Renovação em transação própria: ela confirma (tokens novos ou clube desconectado) mesmo que o
-        // chamador desfaça a dele, e o lock da linha serializa renovações simultâneas (o refresh token vale uma vez).
-        String accessToken = QuarkusTransaction.requiringNew().call(() -> renew(club.getId()));
-        if (accessToken == null) {
-            throw new PaymentProviderException("A conta de recebimento do clube foi desconectada. Reconecte-a", null);
+        // O refresh token vale uma vez: as renovações do mesmo clube vão em fila, sem segurar conexão com o banco.
+        ReentrantLock renewal = renewals.computeIfAbsent(club.getId(), id -> new ReentrantLock());
+        if (!acquire(renewal)) {
+            throw new PaymentProviderUnavailableException(UNAVAILABLE_MESSAGE, null);
         }
-        return new ClubCredentials(accessToken);
+        try {
+            return new ClubCredentials(renew(club.getId()));
+        } finally {
+            renewal.unlock();
+        }
     }
 
-    /** Token vigente do clube, renovado se preciso; nulo se o provedor recusou a renovação e o clube foi desconectado. */
-    private String renew(long clubId) {
-        Club club = clubRepository.findById(clubId, LockModeType.PESSIMISTIC_WRITE);
-        if (club.getPaymentStatus() != ClubPaymentStatus.CONNECTED) {
-            throw new BusinessRuleException(NOT_CONNECTED_MESSAGE);
+    private static boolean acquire(ReentrantLock renewal) {
+        try {
+            return renewal.tryLock(RENEWAL_WAIT.toSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
+    }
+
+    /** Token vigente do clube, renovado se preciso. Se o provedor recusa a renovação, o clube é desconectado. */
+    private String renew(long clubId) {
+        Club club = QuarkusTransaction.requiringNew().call(() -> clubRepository.findById(clubId));
+        requireConnected(club);
         if (!expiresSoon(club)) {
             return tokenCipher.decrypt(club.getMpAccessTokenEnc());
         }
+        String usedRefreshToken = club.getMpRefreshTokenEnc();
         TokenResponse tokens;
         try {
             tokens = oauthClient.refreshToken("refresh_token", clientId, clientSecret,
-                    tokenCipher.decrypt(club.getMpRefreshTokenEnc()));
+                    tokenCipher.decrypt(usedRefreshToken));
         } catch (WebApplicationException | ProcessingException e) {
             if (isUnavailable(e)) {
-                throw new PaymentProviderUnavailableException("O Mercado Pago não respondeu. Tente novamente", e);
+                throw new PaymentProviderUnavailableException(UNAVAILABLE_MESSAGE, e);
             }
-            club.setPaymentStatus(ClubPaymentStatus.NOT_CONNECTED);
-            return null;
+            return storeRenewal(clubId, usedRefreshToken, stored -> stored.setPaymentStatus(ClubPaymentStatus.NOT_CONNECTED))
+                    .orElseThrow(() -> new PaymentProviderException(
+                            "A conta de recebimento do clube foi desconectada. Reconecte-a", null));
         }
-        club.setMpAccessTokenEnc(tokenCipher.encrypt(tokens.accessToken()));
-        club.setMpRefreshTokenEnc(tokenCipher.encrypt(tokens.refreshToken()));
-        club.setMpTokenExpiresAt(clock.instant().plusSeconds(tokens.expiresIn()));
-        return tokens.accessToken();
+        return storeRenewal(clubId, usedRefreshToken, stored -> {
+            stored.setMpAccessTokenEnc(tokenCipher.encrypt(tokens.accessToken()));
+            stored.setMpRefreshTokenEnc(tokenCipher.encrypt(tokens.refreshToken()));
+            stored.setMpTokenExpiresAt(clock.instant().plusSeconds(tokens.expiresIn()));
+        }).orElseThrow(() -> new BusinessRuleException(NOT_CONNECTED_MESSAGE));
+    }
+
+    /**
+     * Grava o resultado da renovação, salvo se os tokens mudaram durante a chamada (conta reconectada): aí valem os
+     * novos. Devolve o token de acesso que ficou, ou vazio se o clube está desconectado.
+     */
+    private Optional<String> storeRenewal(long clubId, String usedRefreshToken, Consumer<Club> change) {
+        return QuarkusTransaction.requiringNew().call(() -> {
+            Club stored = clubRepository.findById(clubId, LockModeType.PESSIMISTIC_WRITE);
+            if (usedRefreshToken.equals(stored.getMpRefreshTokenEnc())) {
+                change.accept(stored);
+            }
+            return stored.getPaymentStatus() == ClubPaymentStatus.CONNECTED
+                    ? Optional.of(tokenCipher.decrypt(stored.getMpAccessTokenEnc())) : Optional.empty();
+        });
     }
 
     private boolean expiresSoon(Club club) {

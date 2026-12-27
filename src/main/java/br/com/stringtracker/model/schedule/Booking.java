@@ -1,6 +1,7 @@
 package br.com.stringtracker.model.schedule;
 
 import br.com.stringtracker.model.BaseEntity;
+import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -13,6 +14,7 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.Hibernate;
 
 import java.time.Instant;
 
@@ -93,6 +95,13 @@ public class Booking extends BaseEntity {
 
     @Column(name = "reminder_sent_at")
     private Instant reminderSentAt;
+
+    /** O clube da reserva já carregado, para ser lido depois que a transação termina. */
+    public Club loadClub() {
+        Club club = lessonSlot.getClubCoach().getClub();
+        Hibernate.initialize(club);
+        return club;
+    }
 
     /** Quem faz a aula: o aluno com conta ou, sem conta, o nome do convidado. */
     public String studentName() {

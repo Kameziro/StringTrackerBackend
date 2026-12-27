@@ -1,5 +1,6 @@
 package br.com.stringtracker.service.payment;
 
+import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.User;
 import br.com.stringtracker.model.schedule.Booking;
 import br.com.stringtracker.model.schedule.Payment;
@@ -11,6 +12,7 @@ import br.com.stringtracker.repository.PaymentRepository;
 import br.com.stringtracker.service.BusinessRuleException;
 import br.com.stringtracker.service.LessonNotifier;
 import br.com.stringtracker.service.payment.PaymentGateway.ClubCredentials;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.LockModeType;
@@ -20,14 +22,17 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Optional;
+import java.util.function.Predicate;
 
 /**
  * Reembolso total de reserva paga com Pix, sem perder reembolso que falhou (CANC-05): a falha deixa a reserva
  * com {@code refund_status = PENDING} e o {@code RefundRetryJob} tenta de novo a cada 15 minutos. Passadas
  * 24 horas de tentativas (a inicial mais 96 retentativas) o reembolso vira {@code FAILED}, e o admin do clube pode
  * reiniciar as tentativas ({@link #restart}) ou marcá-lo como resolvido por fora ({@link #resolveManually}).
- * Num cancelamento o pedido de reembolso ({@link #openRefund}) é gravado junto com ele e o provedor só é chamado depois
- * do commit ({@link #attemptOpened}): assim nenhum valor é devolvido de uma aula que continua confirmada.
+ * O pedido de reembolso ({@link #openRefund}) é gravado junto com o que o causou, e o provedor só é chamado depois do
+ * commit ({@link #attemptOpened}), sem transação aberta: assim nenhum valor é devolvido de uma aula que continua
+ * confirmada, e um provedor lento não prende o banco.
  */
 @ApplicationScoped
 public class RefundService {
@@ -56,17 +61,6 @@ public class RefundService {
     Clock clock;
 
     /**
-     * Reembolsa o valor integral na hora, para o pagamento que chegou sem aula a confirmar. Se a transação for desfeita
-     * depois, a próxima leitura do pedido já traz o valor como devolvido. Falha do provedor não lança: deixa o
-     * reembolso pendente para nova tentativa.
-     */
-    @Transactional
-    public void requestRefund(Booking booking) {
-        openRefund(booking);
-        attemptOpened(booking);
-    }
-
-    /**
      * Registra o reembolso integral como pendente, sem chamar o provedor. Não faz nada para reserva paga por fora, sem
      * pagamento aprovado ou cujo reembolso já foi pedido. A reserva vem travada.
      */
@@ -84,38 +78,39 @@ public class RefundService {
                 });
     }
 
-    /** Primeira tentativa de um reembolso recém-aberto; as seguintes são do job. A reserva vem travada. */
-    @Transactional
-    public void attemptOpened(Booking booking) {
-        if (booking.getRefundStatus() != RefundStatus.PENDING) {
-            return;
-        }
-        paymentRepository.findByBookingId(booking.getId())
-                .filter(payment -> payment.getRefundAttempts() == 0)
-                .ifPresent(payment -> attempt(booking, payment));
+    /**
+     * Primeira tentativa de um reembolso recém-aberto; as seguintes são do job. Chame depois do commit que o abriu. Não
+     * faz nada se ele já foi tentado ou resolvido.
+     */
+    public void attemptOpened(long bookingId) {
+        claim(bookingId, payment -> payment.getRefundAttempts() == 0).ifPresent(attempt -> run(attempt, false));
     }
 
-    /** Nova tentativa de um reembolso pendente; ignora o que já foi resolvido por outra via. */
-    @Transactional
+    /** Nova tentativa de um reembolso pendente; ignora o que já foi resolvido, ou está sendo tentado, por outra via. */
     public void retry(long paymentId) {
-        paymentRepository.findBookingIdByPaymentId(paymentId).ifPresent(bookingId -> {
-            Booking booking = bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
-            if (booking.getRefundStatus() == RefundStatus.PENDING) {
-                attemptAndNotify(booking, paymentRepository.findByBookingId(bookingId).orElseThrow());
-            }
-        });
+        QuarkusTransaction.requiringNew().call(() -> paymentRepository.findBookingIdByPaymentId(paymentId))
+                .flatMap(bookingId -> claim(bookingId, payment -> payment.getNextRefundAt() != null
+                        && !payment.getNextRefundAt().isAfter(clock.instant())))
+                .ifPresent(attempt -> run(attempt, true));
     }
 
     /**
-     * O admin reinicia as tentativas de um reembolso FAILED: a contagem volta a zero e já há uma tentativa agora. Se
-     * ela falha, o reembolso volta a PENDING e o job retoma de 15 em 15 minutos. A reserva vem travada.
+     * O admin reinicia as tentativas de um reembolso FAILED: ele volta a PENDING com a contagem em zero. A tentativa de
+     * agora é {@link #attemptRestarted}, depois do commit; se ela falhar, o job retoma de 15 em 15 minutos. A reserva
+     * vem travada.
      */
     @Transactional
     public void restart(Booking booking) {
         requireFailed(booking);
         Payment payment = paymentRepository.findByBookingId(booking.getId()).orElseThrow();
         payment.setRefundAttempts(0);
-        attemptAndNotify(booking, payment);
+        payment.setNextRefundAt(clock.instant().plus(FIRST_ATTEMPT_GRACE));
+        booking.setRefundStatus(RefundStatus.PENDING);
+    }
+
+    /** Como {@link #attemptOpened}, avisando o aluno se o valor for devolvido. */
+    public void attemptRestarted(long bookingId) {
+        claim(bookingId, payment -> payment.getRefundAttempts() == 0).ifPresent(attempt -> run(attempt, true));
     }
 
     /** O admin deu o reembolso FAILED por resolvido fora do provedor: guarda quem e quando. A reserva vem travada. */
@@ -133,34 +128,58 @@ public class RefundService {
         }
     }
 
-    private void attemptAndNotify(Booking booking, Payment payment) {
-        attempt(booking, payment);
-        if (booking.getRefundStatus() == RefundStatus.DONE) {
-            notifier.refundCompleted(booking);
-        }
+    /** Uma tentativa já contada no banco, com o que o provedor precisa para ela acontecer sem transação. */
+    private record Attempt(long bookingId, Club club, String orderId, int number) {
     }
 
-    private void attempt(Booking booking, Payment payment) {
-        Instant now = clock.instant();
-        payment.setRefundAttempts(payment.getRefundAttempts() + 1);
-        try {
-            ClubCredentials credentials = gateway.refreshIfNeeded(booking.getLessonSlot().getClubCoach().getClub());
-            gateway.refund(credentials, payment.getProviderPaymentId(), "refund-" + booking.getId());
-        } catch (RuntimeException e) {
-            // Qualquer falha conta como tentativa, também a de configuração (ex.: token do clube que não decifra).
-            LOG.warnf("Reembolso da reserva %d falhou (tentativa %d): %s", booking.getId(),
-                    payment.getRefundAttempts(), e.getMessage());
-            if (payment.getRefundAttempts() >= MAX_ATTEMPTS) {
+    /**
+     * Conta a tentativa e já marca a próxima, com a reserva travada: ninguém mais tenta enquanto o provedor responde,
+     * e se a API cair no meio o job repete, com a mesma chave de idempotência. Vazio se não há o que tentar.
+     */
+    private Optional<Attempt> claim(long bookingId, Predicate<Payment> due) {
+        return QuarkusTransaction.requiringNew().call(() -> {
+            Booking booking = bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
+            if (booking.getRefundStatus() != RefundStatus.PENDING) {
+                return Optional.empty();
+            }
+            return paymentRepository.findByBookingId(bookingId).filter(due).map(payment -> {
+                payment.setRefundAttempts(payment.getRefundAttempts() + 1);
+                payment.setNextRefundAt(clock.instant().plus(RETRY_INTERVAL));
+                return new Attempt(bookingId, booking.loadClub(), payment.getProviderPaymentId(),
+                        payment.getRefundAttempts());
+            });
+        });
+    }
+
+    private void run(Attempt attempt, boolean notify) {
+        boolean refunded = refundAtProvider(attempt);
+        QuarkusTransaction.requiringNew().run(() -> {
+            Booking booking = bookingRepository.findById(attempt.bookingId(), LockModeType.PESSIMISTIC_WRITE);
+            Payment payment = paymentRepository.findByBookingId(attempt.bookingId()).orElseThrow();
+            if (refunded) {
+                booking.setRefundStatus(RefundStatus.DONE);
+                payment.setStatus(PaymentStatus.REFUNDED);
+                payment.setNextRefundAt(null);
+                if (notify) {
+                    notifier.refundCompleted(booking);
+                }
+            } else if (attempt.number() >= MAX_ATTEMPTS && booking.getRefundStatus() == RefundStatus.PENDING) {
                 booking.setRefundStatus(RefundStatus.FAILED);
                 payment.setNextRefundAt(null);
-            } else {
-                booking.setRefundStatus(RefundStatus.PENDING);
-                payment.setNextRefundAt(now.plus(RETRY_INTERVAL));
             }
-            return;
+        });
+    }
+
+    private boolean refundAtProvider(Attempt attempt) {
+        try {
+            ClubCredentials credentials = gateway.refreshIfNeeded(attempt.club());
+            gateway.refund(credentials, attempt.orderId(), "refund-" + attempt.bookingId());
+            return true;
+        } catch (RuntimeException e) {
+            // Qualquer falha conta como tentativa, também a de configuração (ex.: token do clube que não decifra).
+            LOG.warnf("Reembolso da reserva %d falhou (tentativa %d): %s", attempt.bookingId(), attempt.number(),
+                    e.getMessage());
+            return false;
         }
-        booking.setRefundStatus(RefundStatus.DONE);
-        payment.setStatus(PaymentStatus.REFUNDED);
-        payment.setNextRefundAt(null);
     }
 }

@@ -74,7 +74,7 @@ class LessonBookingCancelResourceTest {
         when(gateway.createPix(any(), anyLong(), anyString(), anyString(), anyString(), any(), anyString()))
                 .thenAnswer(call -> new PixCharge("ORD-" + UUID.randomUUID(), "copia", "qr", "https://mp/ticket"));
         QuarkusTransaction.requiringNew().run(() -> {
-            fixtures.user(STUDENT);
+            fixtures.forgetHolds(fixtures.user(STUDENT));
             fixtures.user(OTHER);
             Club club = fixtures.connectPayments(fixtures.club("Cancela Clube"), NOW.plus(Duration.ofDays(30)));
             link = fixtures.link(club, fixtures.coach(), 9000L, 12000L);

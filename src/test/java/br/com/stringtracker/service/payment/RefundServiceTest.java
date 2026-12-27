@@ -84,7 +84,8 @@ class RefundServiceTest {
     }
 
     private void request(long bookingId) {
-        QuarkusTransaction.requiringNew().run(() -> refundService.requestRefund(bookingRepository.findById(bookingId)));
+        QuarkusTransaction.requiringNew().run(() -> refundService.openRefund(bookingRepository.findById(bookingId)));
+        refundService.attemptOpened(bookingId);
     }
 
     private void inBooking(long bookingId, Consumer<Booking> check) {

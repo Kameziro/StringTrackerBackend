@@ -11,7 +11,6 @@ import br.com.stringtracker.service.payment.RefundService;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
@@ -32,7 +31,7 @@ import java.util.function.Consumer;
  * também as ações do admin sobre um reembolso que falhou (reiniciar e resolver manualmente), com a mesma trava.
  *
  * <p>São dois passos. Primeiro o cancelamento e o pedido de reembolso são gravados juntos, sem chamar o provedor. Só
- * depois do commit o Pix é acertado, uma reserva por transação: provedor lento ou fora do ar não desfaz o
+ * depois do commit o Pix é acertado, uma reserva por vez e sem transação durante a chamada: provedor lento ou fora do ar não desfaz o
  * cancelamento, e nenhum valor é devolvido de uma aula que continua confirmada. O que não couber no segundo passo
  * fica pendente no banco para os jobs.
  */
@@ -108,12 +107,13 @@ public class BookingCancellationService {
     }
 
     /** Reinicia as tentativas de um reembolso que falhou e tenta já (CANC-05). Só admin do clube da reserva. */
-    @Transactional
     public BookingResponse restartRefund(long clubId, long bookingId) {
-        access.requireClubAdmin(clubId);
-        Booking booking = lockClubBooking(clubId, bookingId);
-        refundService.restart(booking);
-        return BookingResponse.from(booking, null);
+        QuarkusTransaction.requiringNew().run(() -> {
+            access.requireClubAdmin(clubId);
+            refundService.restart(lockClubBooking(clubId, bookingId));
+        });
+        refundService.attemptRestarted(bookingId);
+        return responseOf(bookingId);
     }
 
     /** Dá por resolvido por fora um reembolso que falhou, registrando quem e quando (CANC-05). */
@@ -192,7 +192,7 @@ public class BookingCancellationService {
     }
 
     /**
-     * Acerta o Pix das reservas canceladas e avisa os alunos, uma transação por reserva, depois do commit do
+     * Acerta o Pix das reservas canceladas e avisa os alunos, uma reserva por vez, depois do commit do
      * cancelamento. Não lança: o que o provedor não aceitar, ou não couber em {@link #SETTLE_BUDGET}, segue pendente
      * para os jobs, e o aviso diz que o reembolso está sendo processado.
      */
@@ -210,16 +210,17 @@ public class BookingCancellationService {
 
     private void settle(long bookingId, boolean callProvider, Consumer<Booking> then) {
         try {
-            QuarkusTransaction.requiringNew().run(() -> {
-                Booking booking = bookingRepository.findById(bookingId, LockModeType.PESSIMISTIC_WRITE);
-                if (callProvider) {
-                    refundService.attemptOpened(booking);
-                    bookingService.invalidateReleasedPix(booking);
-                }
-                then.accept(booking);
-            });
+            if (callProvider) {
+                refundService.attemptOpened(bookingId);
+                bookingService.invalidateReleasedPix(bookingId);
+            }
         } catch (RuntimeException e) {
             LOG.errorf(e, "O Pix da reserva cancelada %d ficou para os jobs", bookingId);
+        }
+        try {
+            QuarkusTransaction.requiringNew().run(() -> then.accept(bookingRepository.findById(bookingId)));
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "O aluno da reserva cancelada %d não foi avisado", bookingId);
         }
     }
 
