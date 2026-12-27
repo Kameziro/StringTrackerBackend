@@ -18,6 +18,11 @@ public class ClubAdminRepository implements PanacheRepository<ClubAdmin> {
         return count("club.id = ?1 and user.id = ?2 and active = true", clubId, userId) > 0;
     }
 
+    /** O clube tem outro admin ativo, com conta ativa, além desse usuário. */
+    public boolean existsOtherAdmin(long clubId, long userId) {
+        return count("club.id = ?1 and user.id <> ?2 and active = true and user.active = true", clubId, userId) > 0;
+    }
+
     /** Vínculo do usuário com o clube, ativo ou não: a restrição única (club_id, user_id) vale para os dois. */
     public Optional<ClubAdmin> findLink(long clubId, long userId) {
         return find("club.id = ?1 and user.id = ?2", clubId, userId).firstResultOptional();

@@ -11,6 +11,7 @@ import br.com.stringtracker.dto.UpdateCoachOffersRequest;
 import br.com.stringtracker.dto.UpdateCoachPricesRequest;
 import br.com.stringtracker.model.ClubCoach;
 import br.com.stringtracker.model.Coach;
+import br.com.stringtracker.model.Invite;
 import br.com.stringtracker.model.InviteKind;
 import br.com.stringtracker.model.schedule.LessonSlot;
 import br.com.stringtracker.model.schedule.LessonSlotStatus;
@@ -110,7 +111,7 @@ public class CoachService {
     /**
      * Desvincula o professor do clube (PROF-06). Sem {@code confirm} lista as aulas futuras afetadas e não muda nada;
      * com {@code confirm} cancela-as com reembolso integral, remove os horários futuros e os blocos do clube e inativa o
-     * vínculo. O vínculo do professor com outros clubes não é tocado. A linha do professor é travada antes dos horários.
+     * vínculo e os convites de professor pendentes dele. O vínculo com outros clubes não é tocado. A linha do professor é travada antes dos horários.
      */
     public UnlinkCoachResponse unlink(long clubId, long coachId, boolean confirm) {
         if (!confirm) {
@@ -138,6 +139,8 @@ public class CoachService {
     }
 
     private List<StaffCancellation> applyUnlink(ClubCoach link) {
+        long clubId = link.getClub().getId();
+        inviteRepository.lockInvitesOfClub(clubId);
         lessonSlotRepository.lockCoachSchedule(link.getCoach());
         List<LessonSlot> slots = lessonSlotRepository.listUpcomingOfLink(link.getId(), clock.instant(),
                 LockModeType.PESSIMISTIC_WRITE);
@@ -147,6 +150,9 @@ public class CoachService {
         slots.forEach(slot -> slot.setStatus(LessonSlotStatus.REMOVED));
         scheduleBlockRepository.listActiveOfLink(link.getId()).forEach(ScheduleBlock::markExcluded);
         link.markExcluded();
+        // Um convite de sobra traria o professor de volta sem o clube querer.
+        inviteRepository.findPending(clubId, link.getCoach().getUser().getEmail(), InviteKind.COACH)
+                .forEach(Invite::markExcluded);
         return cancelled;
     }
 }

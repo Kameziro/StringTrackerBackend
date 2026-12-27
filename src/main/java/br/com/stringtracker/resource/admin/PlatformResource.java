@@ -1,5 +1,6 @@
 package br.com.stringtracker.resource.admin;
 
+import br.com.stringtracker.dto.ClubAdminsResponse;
 import br.com.stringtracker.dto.CreateClubRequest;
 import br.com.stringtracker.dto.InviteRequest;
 import br.com.stringtracker.dto.PlatformClubResponse;
@@ -8,6 +9,7 @@ import io.quarkus.security.Authenticated;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -43,5 +45,25 @@ public class PlatformResource {
         return Response.status(Response.Status.CREATED)
                 .entity(platformService.inviteAdmin(clubId, request.email()))
                 .build();
+    }
+
+    @GET
+    @Path("/{id}/admins")
+    public ClubAdminsResponse listAdmins(@PathParam("id") long clubId) {
+        return platformService.listAdmins(clubId);
+    }
+
+    @DELETE
+    @Path("/{id}/admins/{userId}")
+    public Response removeAdmin(@PathParam("id") long clubId, @PathParam("userId") long userId) {
+        platformService.removeAdmin(clubId, userId);
+        return Response.noContent().build();
+    }
+
+    @DELETE
+    @Path("/{id}/invites/{inviteId}")
+    public Response cancelInvite(@PathParam("id") long clubId, @PathParam("inviteId") long inviteId) {
+        platformService.cancelInvite(clubId, inviteId);
+        return Response.noContent().build();
     }
 }

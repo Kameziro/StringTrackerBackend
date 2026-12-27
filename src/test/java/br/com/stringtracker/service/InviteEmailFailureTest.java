@@ -75,7 +75,10 @@ class InviteEmailFailureTest {
     }
 
     private void assertInviteWorksWithoutTheEmail() {
-        long clubId = QuarkusTransaction.requiringNew().call(() -> fixtures.club("Sem SMTP").getId());
+        long clubId = QuarkusTransaction.requiringNew().call(() -> {
+            fixtures.user(INVITER).setPlatformAdmin(true);
+            return fixtures.club("Sem SMTP").getId();
+        });
 
         InviteResponse response = invites.inviteCoach(clubId, "professor.sem.smtp@example.com");
 

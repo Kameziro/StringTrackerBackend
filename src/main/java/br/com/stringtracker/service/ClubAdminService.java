@@ -121,6 +121,11 @@ public class ClubAdminService {
     @Transactional
     public ClubAdminsResponse listAdmins(long clubId) {
         access.requireClubAdmin(clubId);
+        return adminsOf(clubId);
+    }
+
+    /** Quem chama já conferiu o acesso (admin do clube ou da plataforma). */
+    ClubAdminsResponse adminsOf(long clubId) {
         Instant now = clock.instant();
         return new ClubAdminsResponse(
                 adminRepository.listActiveOfClub(clubId).stream().map(ClubAdminsResponse.Admin::from).toList(),
@@ -136,6 +141,13 @@ public class ClubAdminService {
     public InviteResponse inviteCoach(long clubId, String email) {
         access.requireClubAdmin(clubId);
         return inviteService.inviteCoach(clubId, email);
+    }
+
+    /** Cancela um convite pendente do clube, de admin ou de professor. */
+    @Transactional
+    public void cancelInvite(long clubId, long inviteId) {
+        access.requireClubAdmin(clubId);
+        inviteService.cancel(clubId, inviteId);
     }
 
     private Club requireClub(long clubId) {

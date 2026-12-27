@@ -34,7 +34,7 @@ public class StudentSearchService {
 
     @Transactional
     public List<StudentSummaryResponse> searchForCoach(String query) {
-        access.requireCurrentCoach();
+        access.requireLinkedCoach();
         return search(query);
     }
 
