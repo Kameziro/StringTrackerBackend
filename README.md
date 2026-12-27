@@ -302,7 +302,7 @@ O `avatarUrl` / `bannerUrl` devolvido pela API aponta para esse proxy (mesmo hos
 
 `/api/media/users/1/avatar/0b6f7a52-5a0e-4d5e-9d0e-3f1f6c1b2a34.webp?v=…`
 
-**Envio:** cada foto nova ganha uma chave nova, e a anterior é apagada depois que a URL nova é gravada. O tipo vem do conteúdo (JPEG, PNG ou WebP; outro ou corrompido dá `400`), e a foto é gravada sem metadados (local, data, aparelho), só com a orientação. Cada usuário envia até 40 fotos por hora (`media.uploads-per-hour`); acima disso, `422`.
+**Envio:** cada foto nova ganha uma chave nova, e a anterior é apagada depois que a URL nova é gravada. O tipo vem do conteúdo (JPEG, PNG ou WebP; outro ou corrompido dá `400`), e a foto é gravada sem metadados (local, data, aparelho), só com a orientação. Cada usuário envia até 40 fotos por hora (`media.uploads-per-hour`); acima disso, `422`. A API processa 8 envios ao mesmo tempo (`media.concurrent-uploads`); os demais esperam a vez por até 10 segundos e depois recebem `503`.
 
 **Fotos antigas:** o `LegacyPhotoJob` as converte aos poucos, um minuto depois de a API subir e a cada hora. `MEDIA_LEGACY_CONVERSION_EVERY=off` desliga. Foto que não existe mais ou não é uma imagem válida fica como está, com um aviso no log.
 

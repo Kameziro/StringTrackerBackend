@@ -1,9 +1,11 @@
 package br.com.stringtracker.service;
 
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
@@ -17,6 +19,8 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
@@ -27,6 +31,7 @@ public class ImageUploadService {
     private static final Duration QUOTA_WINDOW = Duration.ofHours(1);
     /** Teto de memória da contagem: acima disso sai quem enviou foto há mais tempo. */
     private static final int MAX_TRACKED_USERS = 10_000;
+    private static final int MAX_WAIT_SECONDS = 10;
 
     /** Resultado da gravação; {@code replacedUrl} é a foto que deixou de ser usada, se havia. */
     public record Saved<T>(T response, String replacedUrl) {
@@ -40,11 +45,16 @@ public class ImageUploadService {
     @ConfigProperty(name = "media.uploads-per-hour")
     int uploadsPerHour;
 
+    @ConfigProperty(name = "media.concurrent-uploads")
+    int concurrentUploads;
+
     @Inject
     ObjectStorage storage;
 
     @Inject
     Clock clock;
+
+    private Semaphore slots;
 
     private final Map<Long, Deque<Instant>> recentByUser = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
@@ -52,6 +62,11 @@ public class ImageUploadService {
             return size() > MAX_TRACKED_USERS;
         }
     };
+
+    @PostConstruct
+    void init() {
+        slots = new Semaphore(concurrentUploads, true);
+    }
 
     /**
      * @param authorize confere a permissão numa transação própria e devolve o id de quem envia
@@ -65,13 +80,7 @@ public class ImageUploadService {
         }
         countUpload(userId);
 
-        String url;
-        try (InputStream in = Files.newInputStream(file.uploadedFile())) {
-            url = sender.send(in, file.size());
-        } catch (IOException e) {
-            throw new BadRequestException("Não foi possível ler a imagem enviada");
-        }
-
+        String url = send(file, sender);
         Saved<T> saved;
         try {
             saved = QuarkusTransaction.requiringNew().call(() -> save.apply(url));
@@ -81,6 +90,25 @@ public class ImageUploadService {
         }
         storage.deleteObjectIfPresent(saved.replacedUrl());
         return saved.response();
+    }
+
+    /** Cada envio mantém a foto inteira na memória, então só alguns andam ao mesmo tempo; os demais esperam a vez. */
+    private String send(FileUpload file, Sender sender) {
+        try {
+            if (!slots.tryAcquire(MAX_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                throw new ServiceUnavailableException("Muitas fotos sendo enviadas agora. Tente de novo em instantes");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ServiceUnavailableException("Envio interrompido. Tente de novo");
+        }
+        try (InputStream in = Files.newInputStream(file.uploadedFile())) {
+            return sender.send(in, file.size());
+        } catch (IOException e) {
+            throw new BadRequestException("Não foi possível ler a imagem enviada");
+        } finally {
+            slots.release();
+        }
     }
 
     private void countUpload(long userId) {

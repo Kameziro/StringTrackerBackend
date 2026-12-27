@@ -40,6 +40,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -55,6 +56,7 @@ class ImageUploadTest {
 
     private static final String PLAYER = "kc-image-upload";
     private static final String BUSY_PLAYER = "kc-image-upload-busy";
+    private static final String PARALLEL_PLAYER = "kc-image-upload-parallel";
     private static final String CLUB_ADMIN = "kc-image-upload-club";
 
     @Inject
@@ -80,6 +82,9 @@ class ImageUploadTest {
 
     @ConfigProperty(name = "media.uploads-per-hour")
     int uploadsPerHour;
+
+    @ConfigProperty(name = "media.concurrent-uploads")
+    int concurrentUploads;
 
     private MemoryStorage storage;
 
@@ -332,6 +337,39 @@ class ImageUploadTest {
         List<Integer> positions = QuarkusTransaction.requiringNew().call(() ->
                 photoRepository.listByClub(clubId).stream().map(ClubPhoto::getPosition).toList());
         assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), positions);
+    }
+
+    @Test
+    @TestSecurity(user = PARALLEL_PLAYER)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = PARALLEL_PLAYER)})
+    void uploadsAboveTheParallelLimit_waitForTheirTurn() throws Exception {
+        userId(PARALLEL_PLAYER);
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        storage.duringUpload = () -> {
+            most.accumulateAndGet(running.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            } finally {
+                running.decrementAndGet();
+            }
+        };
+        int requests = concurrentUploads * 2;
+
+        try (var pool = Executors.newFixedThreadPool(requests)) {
+            List<Future<Integer>> sent = new ArrayList<>();
+            for (int i = 0; i < requests; i++) {
+                sent.add(pool.submit(() -> send("/api/me/profile/avatar").extract().statusCode()));
+            }
+            for (Future<Integer> status : sent) {
+                assertEquals(200, status.get());
+            }
+        }
+
+        assertEquals(concurrentUploads, most.get());
+        assertEquals(1, storage.objects.size());
     }
 
     @Test

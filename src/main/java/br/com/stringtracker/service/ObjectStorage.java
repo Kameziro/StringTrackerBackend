@@ -1,5 +1,6 @@
 package br.com.stringtracker.service;
 
+import io.quarkus.scheduler.Scheduled;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,6 +31,7 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /** Fotos num serviço compatível com S3: Cloudflare R2 em produção, S3Mock (docker-compose.yml) em desenvolvimento. */
@@ -114,7 +116,12 @@ public class ObjectStorage {
     @ConfigProperty(name = "storage.s3.region")
     String region;
 
+    private static final int MAX_PENDING_DELETES = 1_000;
+
     private S3Client client;
+
+    /** Objetos que ninguém mais usa e o armazenamento não apagou. Fica em memória: o log guarda as chaves. */
+    private final Set<String> pendingDeletes = ConcurrentHashMap.newKeySet();
 
     @PostConstruct
     void init() {
@@ -182,13 +189,38 @@ public class ObjectStorage {
 
     public void deleteObjectIfPresent(String storedUrl) {
         String objectKey = extractObjectKey(storedUrl);
-        if (objectKey == null) {
-            return;
+        if (objectKey != null) {
+            delete(objectKey);
         }
+    }
+
+    private boolean delete(String objectKey) {
         try {
             client.deleteObject(delete -> delete.bucket(bucket).key(objectKey));
+            pendingDeletes.remove(objectKey);
+            return true;
         } catch (SdkException e) {
-            LOG.warnf(e, "Não foi possível remover objeto antigo: %s", storedUrl);
+            LOG.warnf(e, "Não foi possível remover objeto antigo: %s", objectKey);
+            deleteLater(objectKey);
+            return false;
+        }
+    }
+
+    /** Pode repetir sem risco: nenhum envio reaproveita uma chave. */
+    private void deleteLater(String objectKey) {
+        if (pendingDeletes.size() < MAX_PENDING_DELETES) {
+            pendingDeletes.add(objectKey);
+        }
+    }
+
+    @Scheduled(every = "10m", delayed = "10m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
+            identity = "pending-photo-deletes")
+    void retryPendingDeletes() {
+        for (String objectKey : pendingDeletes) {
+            // Se o armazenamento continua fora do ar, o resto fica para a próxima vez.
+            if (!delete(objectKey)) {
+                return;
+            }
         }
     }
 
@@ -258,6 +290,8 @@ public class ObjectStorage {
             client.putObject(put -> put.bucket(bucket).key(objectKey).contentType(image.contentType()), body);
         } catch (SdkException e) {
             LOG.errorf(e, "Falha ao enviar ao armazenamento: %s", objectKey);
+            // Depois de uma demora, o objeto pode ter sido gravado mesmo sem a resposta.
+            deleteLater(objectKey);
             throw new InternalServerErrorException("Falha ao salvar a imagem");
         }
     }

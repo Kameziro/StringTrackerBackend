@@ -115,6 +115,23 @@ class ObjectStorageTest {
         assertDoesNotThrow(() -> storage.deleteObjectIfPresent(url));
     }
 
+    @Test
+    void photoThatCouldNotBeDeleted_isDeletedLater() {
+        String url = uploadAvatar(12, TestImages.jpeg());
+        ObjectStorage unstable = S3TestServer.storageAt("http://localhost:1");
+        unstable.deleteObjectIfPresent(url);
+        unstable.retryPendingDeletes();
+        assertDoesNotThrow(() -> storage.open(storage.extractObjectKey(url)).data().close());
+
+        unstable.close();
+        unstable.endpoint = storage.endpoint;
+        unstable.init();
+        unstable.retryPendingDeletes();
+
+        assertThrows(NotFoundException.class, () -> storage.open(storage.extractObjectKey(url)));
+        unstable.close();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "users/1/avatar.gif",
