@@ -170,6 +170,20 @@ class ClubInviteRulesResourceTest {
         send("admin-invites", "mais.um@example.com").statusCode(422).body(containsString("limite de 30 convites"));
     }
 
+    @Test
+    @TestSecurity(user = PLATFORM)
+    @JwtSecurity(claims = {@Claim(key = "sub", value = PLATFORM)})
+    void platformAdmin_stillInvitesAnAdminWhenTheClubUsedUpItsLimit() {
+        seedIssued(30, Duration.ofHours(1));
+        String body = "{\"email\":\"novo.admin@example.com\"}";
+
+        given().contentType(ContentType.JSON).body(body)
+                .when().post("/api/platform/clubs/" + clubId + "/admin-invites").then().statusCode(201);
+        given().contentType(ContentType.JSON).body(body)
+                .when().post("/api/platform/clubs/" + clubId + "/admin-invites").then().statusCode(422)
+                .body(containsString("Aguarde 1 minuto"));
+    }
+
     // --- cancelamento ---
 
     @Test

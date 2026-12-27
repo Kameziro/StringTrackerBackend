@@ -240,7 +240,7 @@ Usado no onboarding antes do login.
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `POST` | `/api/admin/clubs/{clubId}/admin-invites`, `.../coach-invites` | `{ email }`. Até 30 convites por clube em 24 horas e 1 minuto entre dois para o mesmo e-mail; acima disso, `422` |
+| `POST` | `/api/admin/clubs/{clubId}/admin-invites`, `.../coach-invites` | `{ email }`. Até 30 convites por clube em 24 horas e 1 minuto entre dois para o mesmo e-mail; acima disso, `422`. O limite do clube não vale para o admin da plataforma |
 | `DELETE` | `/api/admin/clubs/{clubId}/invites/{inviteId}` | Cancela um convite pendente (`id` nas listas de `pendingInvites`) → `204` |
 | `POST` | `/api/invites/{token}/accept` | Só a conta com o e-mail convidado; outra recebe `422` e o convite continua valendo |
 | `GET` | `/api/platform/clubs/{id}/admins` | Admins e convites pendentes, para o admin da plataforma |
@@ -383,7 +383,7 @@ Em desenvolvimento nada muda: a API usa `POSTGRES_USER` e roda as migrações ao
 
 | Rotas | Limite | Folga |
 | --- | --- | --- |
-| `login`, `register`, `email-available` | 30 por minuto | 20 |
+| `login`, `register`, `email-available` e o cadastro pelo convite | 30 por minuto | 20 |
 | outras de `/api/auth`, `/api/invites`, webhook e envio de fotos | 5 por segundo | 100 |
 | `/api/media` (fotos) | 20 por segundo | 200 |
 

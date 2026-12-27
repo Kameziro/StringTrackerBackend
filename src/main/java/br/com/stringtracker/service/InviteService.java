@@ -226,7 +226,8 @@ public class InviteService {
         Club club = clubRepository.findActiveById(clubId)
                 .orElseThrow(() -> new NotFoundException("Clube não encontrado"));
         String email = rawEmail.trim().toLowerCase(Locale.ROOT);
-        requireWithinLimits(clubId, email);
+        User inviter = currentUserService.requireCurrentUser();
+        requireWithinLimits(clubId, email, inviter);
         inviteRepository.findPending(clubId, email, kind).forEach(Invite::markExcluded);
 
         byte[] raw = new byte[TOKEN_BYTES];
@@ -234,17 +235,19 @@ public class InviteService {
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         Instant expiresAt = Instant.now().plus(VALIDITY);
         Invite invite = Invite.create(
-                hash(token), email, kind, club, currentUserService.requireCurrentUser(), expiresAt);
+                hash(token), email, kind, club, inviter, expiresAt);
         inviteRepository.persist(invite);
         return new Issued(invite.getId(), email, singleLine(club.getName()), expiresAt, urlTemplate.replace("{token}", token));
     }
 
-    private void requireWithinLimits(long clubId, String email) {
+    private void requireWithinLimits(long clubId, String email, User inviter) {
         Instant now = Instant.now();
         if (inviteRepository.wasIssuedSince(clubId, email, now.minus(RESEND_WAIT))) {
             throw new BusinessRuleException("Este e-mail acabou de receber um convite. Aguarde 1 minuto para reenviar");
         }
-        if (inviteRepository.countIssuedSince(clubId, now.minus(LIMIT_WINDOW)) >= MAX_PER_CLUB) {
+        // A plataforma fica fora do limite: ela precisa convidar um novo admin mesmo que o clube já o tenha esgotado.
+        if (!inviter.isPlatformAdmin()
+                && inviteRepository.countIssuedSince(clubId, now.minus(LIMIT_WINDOW)) >= MAX_PER_CLUB) {
             throw new BusinessRuleException(
                     "O clube chegou ao limite de " + MAX_PER_CLUB + " convites em 24 horas. Tente novamente mais tarde");
         }
