@@ -3,6 +3,7 @@ package br.com.stringtracker.service;
 import br.com.stringtracker.dto.AvailabilitySlotResponse;
 import br.com.stringtracker.dto.ProfileResponse;
 import br.com.stringtracker.dto.RegisterDeviceTokenRequest;
+import br.com.stringtracker.dto.RemoveDeviceTokenRequest;
 import br.com.stringtracker.dto.UpdateAvailabilityRequest;
 import br.com.stringtracker.dto.UpdateProfileRequest;
 import br.com.stringtracker.model.AvailabilitySlot;
@@ -35,6 +36,8 @@ import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class ProfileService {
+
+    private static final int MAX_DEVICE_TOKENS = 10;
 
     @Inject
     UserRepository userRepository;
@@ -142,15 +145,27 @@ public class ProfileService {
 
     @Transactional
     public void registerDeviceToken(User user, RegisterDeviceTokenRequest request) {
-        User managed = userRepository.findByIdOptional(user.getId())
-                .orElseThrow(() -> new NotFoundException("User not found"));
+        User managed = userRepository.lock(user);
         String token = request.getExpoPushToken().trim();
         DeviceToken existing = deviceTokenRepository.findByToken(token).orElse(null);
         if (existing != null) {
             existing.setUser(managed);
             existing.setPlatform(request.getPlatform().trim());
-            return;
+            existing.setUpdateDate(Instant.now());
+        } else {
+            deviceTokenRepository.persist(DeviceToken.create(managed, token, request.getPlatform().trim()));
         }
-        deviceTokenRepository.persist(DeviceToken.create(managed, token, request.getPlatform().trim()));
+        // O app registra o token a cada abertura: os que passam do limite são os vistos há mais tempo.
+        deviceTokenRepository.findByUserNewestFirst(managed).stream()
+                .skip(MAX_DEVICE_TOKENS)
+                .forEach(DeviceToken::markExcluded);
+    }
+
+    /** O aparelho deixa de receber os avisos deste usuário. Token desconhecido ou de outra pessoa não muda nada. */
+    @Transactional
+    public void removeDeviceToken(User user, RemoveDeviceTokenRequest request) {
+        deviceTokenRepository.findByToken(request.getExpoPushToken().trim())
+                .filter(token -> Objects.equals(token.getUser().getId(), user.getId()))
+                .ifPresent(DeviceToken::markExcluded);
     }
 }

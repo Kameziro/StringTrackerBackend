@@ -1,5 +1,6 @@
 package br.com.stringtracker.client;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -18,7 +19,17 @@ public interface ExpoPushClient {
     @Path("/send")
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
-    Map<String, Object> send(List<ExpoPushMessage> messages);
+    ExpoPushResponse send(List<ExpoPushMessage> messages);
+
+    /** Um ticket por mensagem, na mesma ordem. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ExpoPushResponse(List<ExpoPushTicket> data) {
+    }
+
+    /** Em caso de erro, {@code details.error} traz o código (ex.: DeviceNotRegistered). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ExpoPushTicket(String status, Map<String, Object> details) {
+    }
 
     record ExpoPushMessage(
             String to,

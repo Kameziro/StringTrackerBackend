@@ -1,5 +1,6 @@
 package br.com.stringtracker.repository;
 
+import br.com.stringtracker.model.GameInterestStatus;
 import br.com.stringtracker.model.OpenGame;
 import br.com.stringtracker.model.OpenGameStatus;
 import br.com.stringtracker.model.User;
@@ -8,15 +9,19 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.LockModeType;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 @ApplicationScoped
 public class OpenGameRepository implements PanacheRepository<OpenGame> {
+
+    /** Traz tudo o que a resposta mostra, para a lista não consultar o banco de novo a cada jogo. */
+    private static final String WITH_DETAILS = """
+            select g from OpenGame g
+            join fetch g.organizer o left join fetch o.city oc left join fetch oc.state
+            left join fetch g.club left join fetch g.group
+            where
+            """;
 
     public Optional<OpenGame> findActiveById(Long id) {
         return find("active = true and id = ?1", id).firstResultOptional();
@@ -29,43 +34,50 @@ public class OpenGameRepository implements PanacheRepository<OpenGame> {
     }
 
     /**
-     * Jogos abertos visíveis: mesma categoria e cidade (sem grupo),
+     * Uma página dos jogos abertos visíveis: mesma categoria e cidade (sem grupo),
      * ou jogos de grupos dos quais faço parte. Jogo que já começou sai da lista.
      */
-    public List<OpenGame> findOpenVisibleTo(User user, int category, Long cityId, Instant now) {
-        return list(
-                """
-                active = true and status = ?1 and startsAt > ?5 and (
-                  (group is null and category = ?2 and organizer.city.id = ?3)
-                  or (group is not null and group.id in (
+    public List<OpenGame> findOpenVisibleTo(User user, int category, Long cityId, Instant now, int page, int size) {
+        return find(WITH_DETAILS + """
+                g.active = true and g.status = ?1 and g.startsAt > ?5 and (
+                  (g.group is null and g.category = ?2 and oc.id = ?3)
+                  or (g.group is not null and g.group.id in (
                     select gm.group.id from GroupMember gm where gm.active = true and gm.user = ?4
                   ))
                 )
-                ORDER BY startsAt ASC
+                order by g.startsAt, g.id
                 """,
                 OpenGameStatus.OPEN,
                 category,
                 cityId,
                 user,
                 now
-        );
+        ).page(page, size).list();
     }
 
-    public List<OpenGame> findForUser(User user) {
-        List<OpenGame> organized = list("active = true and organizer = ?1", user);
-        List<OpenGame> interested = list(
-                "active = true and id IN (SELECT gi.game.id FROM GameInterest gi WHERE gi.active = true and gi.user = ?1)",
-                user
-        );
-        Map<Long, OpenGame> byId = new LinkedHashMap<>();
-        for (OpenGame game : organized) {
-            byId.put(game.getId(), game);
-        }
-        for (OpenGame game : interested) {
-            byId.putIfAbsent(game.getId(), game);
-        }
-        List<OpenGame> merged = new ArrayList<>(byId.values());
-        merged.sort(Comparator.comparing(OpenGame::getStartsAt).reversed());
-        return merged;
+    /** Uma página dos jogos que o usuário organiza ou nos quais está, do mais novo para o mais antigo. */
+    public List<OpenGame> findForUser(User user, int page, int size) {
+        return find(WITH_DETAILS + """
+                g.active = true and (g.organizer = ?1 or g.id in (
+                  select gi.game.id from GameInterest gi
+                  where gi.active = true and gi.user = ?1 and gi.status in (?2, ?3)
+                ))
+                order by g.startsAt desc, g.id desc
+                """,
+                user,
+                GameInterestStatus.INTERESTED,
+                GameInterestStatus.CONFIRMED
+        ).page(page, size).list();
+    }
+
+    /** Jogos do organizador ainda à procura de jogadores ou de confirmação, com horário no futuro. */
+    public long countUpcomingUnconfirmed(User organizer, Instant now) {
+        return count("active = true and organizer = ?1 and status in (?2, ?3) and startsAt > ?4",
+                organizer, OpenGameStatus.OPEN, OpenGameStatus.FULL, now);
+    }
+
+    /** Tudo o que o organizador publicou desde o instante, inclusive jogos cancelados ou excluídos. */
+    public long countCreatedSince(User organizer, Instant since) {
+        return count("organizer = ?1 and registrationDate > ?2", organizer, since);
     }
 }

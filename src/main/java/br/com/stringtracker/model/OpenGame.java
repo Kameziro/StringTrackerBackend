@@ -25,9 +25,14 @@ public class OpenGame extends BaseEntity {
     @JoinColumn(name = "organizer_id", nullable = false)
     private User organizer;
 
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "club_id", nullable = false)
+    /** Clube cadastrado pela plataforma onde o jogo acontece. Nulo quando o lugar é só um texto digitado. */
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "club_id")
     private Club club;
+
+    /** Lugar como o organizador digitou. */
+    @Column(nullable = false)
+    private String place;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "group_id")
@@ -58,9 +63,23 @@ public class OpenGame extends BaseEntity {
             int capacity,
             PlayerGroup group
     ) {
+        return create(organizer, club, club.getName(), startsAt, endsAt, category, capacity, group);
+    }
+
+    public static OpenGame create(
+            User organizer,
+            Club club,
+            String place,
+            Instant startsAt,
+            Instant endsAt,
+            int category,
+            int capacity,
+            PlayerGroup group
+    ) {
         OpenGame game = new OpenGame();
         game.organizer = organizer;
         game.club = club;
+        game.place = place;
         game.startsAt = startsAt;
         game.endsAt = endsAt;
         game.category = category;
@@ -72,6 +91,16 @@ public class OpenGame extends BaseEntity {
 
     public boolean isGroupScoped() {
         return group != null;
+    }
+
+    /** Clubes sem cidade vieram de textos digitados em jogos antigos, não de um cadastro. */
+    public boolean atRegisteredClub() {
+        return club != null && club.isActive() && club.getCity() != null;
+    }
+
+    /** O nome atual do clube cadastrado ou, sem clube, o lugar digitado. */
+    public String placeName() {
+        return atRegisteredClub() ? club.getName() : place;
     }
 
     public int seatsNeeded() {

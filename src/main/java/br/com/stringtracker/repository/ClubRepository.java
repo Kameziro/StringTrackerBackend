@@ -15,6 +15,11 @@ public class ClubRepository implements PanacheRepository<Club> {
         return list("active = true ORDER BY name ASC");
     }
 
+    /** Uma página dos clubes ativos, por nome. */
+    public List<Club> listActive(int page, int size) {
+        return find("active = true ORDER BY name ASC, id ASC").page(page, size).list();
+    }
+
     // O filtro `active` é explícito: @SQLRestriction na BaseEntity (@MappedSuperclass) não é aplicado pelo Hibernate.
     public Optional<Club> findActiveById(long id) {
         return find("id = ?1 and active = true", id).firstResultOptional();
@@ -28,13 +33,9 @@ public class ClubRepository implements PanacheRepository<Club> {
         return find("active = true and lower(name) = lower(?1)", name.trim()).firstResultOptional();
     }
 
-    /** Cria o clube/lugar se ainda não existir (nome livre do usuário). */
-    public Club findOrCreateByName(String name) {
-        String trimmed = name.trim();
-        return findByNameIgnoreCase(trimmed).orElseGet(() -> {
-            Club club = Club.create(trimmed);
-            persist(club);
-            return club;
-        });
+    /** Clube cadastrado pela plataforma (tem cidade) com exatamente esse nome, sem diferenciar maiúsculas. */
+    public Optional<Club> findRegisteredByName(String name) {
+        return find("active = true and city is not null and lower(name) = lower(?1) order by id", name.trim())
+                .firstResultOptional();
     }
 }

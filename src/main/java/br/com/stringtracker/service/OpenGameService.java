@@ -3,7 +3,6 @@ package br.com.stringtracker.service;
 import br.com.stringtracker.dto.CreateOpenGameRequest;
 import br.com.stringtracker.dto.OpenGameResponse;
 import br.com.stringtracker.dto.PlayerResponse;
-import br.com.stringtracker.model.Club;
 import br.com.stringtracker.model.GameInterest;
 import br.com.stringtracker.model.GameInterestStatus;
 import br.com.stringtracker.model.OpenGame;
@@ -22,8 +21,11 @@ import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotFoundException;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -51,6 +53,15 @@ public class OpenGameService {
     @Inject
     Clock clock;
 
+    private static final int MAX_UPCOMING_GAMES = 5;
+    private static final int MAX_GAMES_PER_DAY = 10;
+    private static final int MAX_UPCOMING_INTERESTS = 10;
+    /** Avisos de entrada e saída por jogador e jogo: entrar e sair duas vezes. */
+    private static final int MAX_ORGANIZER_PUSHES = 4;
+    private static final Duration MAX_ADVANCE = Duration.ofDays(180);
+    private static final Duration MAX_DURATION = Duration.ofHours(24);
+    private static final int MAX_TEXT_IN_PUSH = 60;
+
     private static final DateTimeFormatter DAY_AND_TIME = DateTimeFormatter.ofPattern("dd/MM 'às' HH:mm");
 
     @Transactional
@@ -64,11 +75,20 @@ public class OpenGameService {
         if (!request.getEndsAt().isAfter(request.getStartsAt())) {
             throw new BadRequestException("endsAt must be after startsAt");
         }
+        Instant now = clock.instant();
+        if (!request.getStartsAt().isAfter(now)) {
+            throw new BadRequestException("O jogo precisa começar no futuro");
+        }
+        if (request.getStartsAt().isAfter(now.plus(MAX_ADVANCE))) {
+            throw new BadRequestException("Publique jogos com no máximo " + MAX_ADVANCE.toDays() + " dias de antecedência");
+        }
+        if (Duration.between(request.getStartsAt(), request.getEndsAt()).compareTo(MAX_DURATION) > 0) {
+            throw new BadRequestException("O jogo pode durar no máximo " + MAX_DURATION.toHours() + " horas");
+        }
         String place = request.getPlace().trim();
         if (place.isEmpty()) {
             throw new BadRequestException("Informe o lugar do jogo");
         }
-        Club club = clubRepository.findOrCreateByName(place);
         int capacity = request.getCapacity() != null ? request.getCapacity() : 4;
         int category = request.getCategory();
 
@@ -80,9 +100,12 @@ public class OpenGameService {
             }
         }
 
+        requireRoomForAnotherGame(organizer, now);
+
         OpenGame game = OpenGame.create(
                 organizer,
-                club,
+                clubRepository.findRegisteredByName(place).orElse(null),
+                place,
                 request.getStartsAt(),
                 request.getEndsAt(),
                 category,
@@ -91,50 +114,88 @@ public class OpenGameService {
         );
         openGameRepository.persist(game);
 
-        List<Long> notifyIds;
-        String pushBody;
-        if (group != null) {
-            notifyIds = groupService.memberUserIds(group).stream()
-                    .filter(id -> !Objects.equals(id, organizer.getId()))
-                    .toList();
-            pushBody = String.format("%s · %s · grupo %s", club.getName(), organizer.getName(), group.getName());
-        } else {
-            notifyIds = userRepository.findByCategoryAndCity(category, organizer.getCity().getId()).stream()
-                    .map(User::getId)
-                    .filter(id -> !Objects.equals(id, organizer.getId()))
-                    .toList();
-            pushBody = String.format("%s · %s · %dª categoria", club.getName(), organizer.getName(), category);
-        }
+        List<Long> audience = group != null
+                ? groupService.memberUserIds(group)
+                : userRepository.findByCategoryAndCity(category, organizer.getCity().getId()).stream()
+                        .map(User::getId)
+                        .toList();
         expoPushService.notifyUsers(
-                notifyIds,
+                audience.stream().filter(id -> !Objects.equals(id, organizer.getId())).toList(),
                 "Jogo aberto",
-                pushBody,
+                newGameText(game),
                 expoPushService.gameData(game.getId())
         );
 
         return toResponse(game);
     }
 
-    public List<OpenGameResponse> listOpenVisibleTo(User user) {
+    /** Jogo cancelado também conta no limite do dia: cada publicação avisa todo mundo de novo. */
+    private void requireRoomForAnotherGame(User organizer, Instant now) {
+        userRepository.lock(organizer);
+        if (openGameRepository.countUpcomingUnconfirmed(organizer, now) >= MAX_UPCOMING_GAMES) {
+            throw new BusinessRuleException("Você já tem " + MAX_UPCOMING_GAMES
+                    + " jogos abertos. Confirme ou cancele um deles antes de publicar outro.");
+        }
+        if (openGameRepository.countCreatedSince(organizer, now.minus(Duration.ofDays(1))) >= MAX_GAMES_PER_DAY) {
+            throw new BusinessRuleException("Você já publicou " + MAX_GAMES_PER_DAY
+                    + " jogos nas últimas 24 horas. Tente de novo mais tarde.");
+        }
+    }
+
+    /**
+     * Texto do push para quem ainda não está no jogo. Vai para muita gente, então não leva nada digitado por
+     * usuários (lugar, nomes, grupo): só os dados do jogo e o nome do clube, se for um clube cadastrado.
+     */
+    private String newGameText(OpenGame game) {
+        String where = game.atRegisteredClub() ? game.getClub().getName() : game.getOrganizer().getCity().getName();
+        return "%s%dª categoria · %s · %s".formatted(
+                game.isGroupScoped() ? "No seu grupo · " : "", game.getCategory(), where, when(game));
+    }
+
+    public List<OpenGameResponse> listOpenVisibleTo(User user, int page, int size) {
         if (user.getCategory() == null) {
             throw new BadRequestException("Complete seu perfil com a categoria");
         }
         if (user.getCity() == null) {
             throw new BadRequestException("Informe sua cidade no perfil");
         }
-        return openGameRepository.findOpenVisibleTo(user, user.getCategory(), user.getCity().getId(), clock.instant()).stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(openGameRepository.findOpenVisibleTo(
+                user, user.getCategory(), user.getCity().getId(), clock.instant(), page, size));
     }
 
-    public List<OpenGameResponse> listMine(User user) {
-        return openGameRepository.findForUser(user).stream()
-                .map(this::toResponse)
-                .toList();
+    public List<OpenGameResponse> listMine(User user, int page, int size) {
+        return toResponses(openGameRepository.findForUser(user, page, size));
     }
 
-    public OpenGameResponse get(Long id) {
-        return toResponse(requireGame(id));
+    public OpenGameResponse get(User user, Long id) {
+        OpenGame game = requireGame(id);
+        requireVisible(game, user);
+        return toResponse(game);
+    }
+
+    /**
+     * Quem pode ver o jogo: o organizador, quem está nele e, até ele terminar, o público a que se destina (o grupo
+     * ou a categoria na cidade), que foi avisado por push. Completo, confirmado ou cancelado, o link continua abrindo.
+     */
+    private void requireVisible(OpenGame game, User user) {
+        if (Objects.equals(game.getOrganizer().getId(), user.getId())
+                || gameInterestRepository.findByGameAndUser(game, user).filter(i -> i.getStatus().isIn()).isPresent()
+                || game.getEndsAt().isAfter(clock.instant()) && isInAudience(game, user)) {
+            return;
+        }
+        throw new NotFoundException("Game not found");
+    }
+
+    private boolean isInAudience(OpenGame game, User user) {
+        return game.isGroupScoped()
+                ? groupService.isMember(game.getGroup(), user)
+                : Objects.equals(user.getCategory(), game.getCategory()) && sameCityAsOrganizer(game, user);
+    }
+
+    private static boolean sameCityAsOrganizer(OpenGame game, User user) {
+        return user.getCity() != null
+                && game.getOrganizer().getCity() != null
+                && Objects.equals(user.getCity().getId(), game.getOrganizer().getCity().getId());
     }
 
     /** Entrar num jogo com vaga. Repetir o pedido de quem já está dentro não muda nada nem avisa de novo. */
@@ -156,33 +217,39 @@ public class OpenGameService {
             if (user.getCategory() == null || user.getCategory() != game.getCategory()) {
                 throw new BadRequestException("Categoria incompatível com o jogo");
             }
-            if (user.getCity() == null
-                    || game.getOrganizer().getCity() == null
-                    || !Objects.equals(user.getCity().getId(), game.getOrganizer().getCity().getId())) {
+            if (!sameCityAsOrganizer(game, user)) {
                 throw new BadRequestException("Só jogadores da mesma cidade podem aceitar este jogo");
             }
         }
         GameInterest existing = gameInterestRepository.findByGameAndUser(game, user).orElse(null);
-        if (existing != null && existing.getStatus() != GameInterestStatus.DECLINED) {
+        if (existing != null && existing.getStatus() == GameInterestStatus.REMOVED) {
+            throw new BusinessRuleException("O organizador retirou você deste jogo");
+        }
+        if (existing != null && existing.getStatus().isIn()) {
             return toResponse(game);
         }
         if (gameInterestRepository.countInterested(game) >= game.seatsNeeded()) {
             throw new BadRequestException("Jogo já está completo");
         }
-        if (existing != null) {
-            existing.setStatus(GameInterestStatus.INTERESTED);
-        } else {
-            gameInterestRepository.persist(GameInterest.create(game, user));
+        userRepository.lock(user);
+        if (gameInterestRepository.countUpcomingOf(user, clock.instant()) >= MAX_UPCOMING_INTERESTS) {
+            throw new BusinessRuleException("Você já está em " + MAX_UPCOMING_INTERESTS
+                    + " jogos que ainda vão acontecer. Saia de um deles antes de entrar em outro.");
         }
+        GameInterest interest = existing != null ? existing : GameInterest.create(game, user);
+        interest.setStatus(GameInterestStatus.INTERESTED);
+        gameInterestRepository.persist(interest);
 
-        refreshFullStatus(game);
-
-        expoPushService.notifyUser(
-                game.getOrganizer().getId(),
-                "Interesse no seu jogo",
-                user.getName() + " quer jogar",
-                expoPushService.gameData(game.getId())
-        );
+        boolean notifyOrganizer = takeOrganizerPush(interest);
+        refreshFullStatus(game, notifyOrganizer);
+        if (notifyOrganizer) {
+            expoPushService.notifyUser(
+                    game.getOrganizer().getId(),
+                    "Interesse no seu jogo",
+                    forPush(user.getName()) + " quer jogar",
+                    expoPushService.gameData(game.getId())
+            );
+        }
 
         return toResponse(game);
     }
@@ -195,6 +262,7 @@ public class OpenGameService {
     @Transactional
     public OpenGameResponse decline(User user, Long gameId) {
         OpenGame game = requireGameForUpdate(gameId);
+        requireVisible(game, user);
         if (Objects.equals(game.getOrganizer().getId(), user.getId())) {
             throw new BusinessRuleException("O organizador não sai do próprio jogo: cancele o jogo");
         }
@@ -209,23 +277,67 @@ public class OpenGameService {
                     gameInterestRepository.persist(created);
                     return created;
                 });
-        GameInterestStatus before = interest.getStatus();
-        interest.setStatus(GameInterestStatus.DECLINED);
-        boolean wasIn = before == GameInterestStatus.INTERESTED || before == GameInterestStatus.CONFIRMED;
-        boolean lostSeat = game.getStatus() == OpenGameStatus.FULL && wasIn
-                || game.getStatus() == OpenGameStatus.CONFIRMED && before == GameInterestStatus.CONFIRMED;
-        if (lostSeat && gameInterestRepository.countInterested(game) < game.seatsNeeded()) {
-            game.setStatus(OpenGameStatus.OPEN);
+        if (!interest.getStatus().isIn()) {
+            return toResponse(game);
         }
-        if (wasIn) {
+        releaseSeat(game, interest, GameInterestStatus.DECLINED);
+        if (takeOrganizerPush(interest)) {
             expoPushService.notifyUser(
                     game.getOrganizer().getId(),
                     "Saiu do seu jogo",
-                    user.getName() + " não vai mais jogar",
+                    forPush(user.getName()) + " não vai mais jogar",
                     expoPushService.gameData(game.getId())
             );
         }
         return toResponse(game);
+    }
+
+    /**
+     * O organizador retira um interessado ou confirmado antes do horário. A vaga reabre como numa desistência, e a
+     * pessoa é avisada e não consegue voltar a este jogo.
+     */
+    @Transactional
+    public OpenGameResponse removePlayer(User organizer, Long gameId, Long playerId) {
+        OpenGame game = requireGameForUpdate(gameId);
+        if (!Objects.equals(game.getOrganizer().getId(), organizer.getId())) {
+            throw new ForbiddenException("Só o organizador pode retirar um jogador");
+        }
+        if (game.getStatus() == OpenGameStatus.CANCELLED) {
+            throw new BusinessRuleException("Este jogo foi cancelado");
+        }
+        requireNotStarted(game);
+        GameInterest interest = gameInterestRepository.findByGame(game).stream()
+                .filter(i -> i.getStatus().isIn() && Objects.equals(i.getUser().getId(), playerId))
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("Este jogador não está no jogo"));
+        releaseSeat(game, interest, GameInterestStatus.REMOVED);
+        // Sem gameId: quem saiu do jogo pode não conseguir mais abri-lo.
+        expoPushService.notifyUser(
+                playerId,
+                "Você saiu do jogo",
+                "O organizador retirou você do jogo de " + when(game),
+                Map.of("type", "open_game")
+        );
+        return toResponse(game);
+    }
+
+    /** O jogo completo, ou o confirmado que perde um confirmado, volta a aberto. */
+    private void releaseSeat(OpenGame game, GameInterest interest, GameInterestStatus after) {
+        boolean lostSeat = game.getStatus() == OpenGameStatus.FULL
+                || game.getStatus() == OpenGameStatus.CONFIRMED && interest.getStatus() == GameInterestStatus.CONFIRMED;
+        interest.setStatus(after);
+        if (lostSeat && gameInterestRepository.countInterested(game) < game.seatsNeeded()) {
+            game.setStatus(OpenGameStatus.OPEN);
+        }
+    }
+
+    /** Se o organizador ainda pode ser avisado do vaivém deste jogador; cada aviso conta. */
+    private static boolean takeOrganizerPush(GameInterest interest) {
+        if (interest.getOrganizerPushes() >= MAX_ORGANIZER_PUSHES) {
+            return false;
+        }
+        interest.setOrganizerPushes(interest.getOrganizerPushes() + 1);
+        return true;
     }
 
     /**
@@ -266,7 +378,7 @@ public class OpenGameService {
         expoPushService.notifyUsers(
                 playerIds,
                 "Jogo confirmado",
-                game.getClub().getName() + " · time fechado",
+                forPush(game.placeName()) + " · time fechado",
                 expoPushService.gameData(game.getId())
         );
 
@@ -290,14 +402,14 @@ public class OpenGameService {
         game.setStatus(OpenGameStatus.CANCELLED);
 
         List<Long> playerIds = gameInterestRepository.findByGame(game).stream()
-                .filter(i -> i.getStatus() == GameInterestStatus.INTERESTED || i.getStatus() == GameInterestStatus.CONFIRMED)
+                .filter(i -> i.getStatus().isIn())
                 .map(i -> i.getUser().getId())
                 .toList();
         expoPushService.notifyUsers(
                 playerIds,
                 "Jogo cancelado",
-                String.format("%s cancelou o jogo de %s no %s", organizer.getName(),
-                        DAY_AND_TIME.format(game.getStartsAt().atZone(clock.getZone())), game.getClub().getName()),
+                String.format("%s cancelou o jogo de %s no %s", forPush(organizer.getName()), when(game),
+                        forPush(game.placeName())),
                 expoPushService.gameData(game.getId())
         );
 
@@ -311,16 +423,18 @@ public class OpenGameService {
                 .toList();
     }
 
-    private void refreshFullStatus(OpenGame game) {
+    private void refreshFullStatus(OpenGame game, boolean notifyOrganizer) {
         long interested = gameInterestRepository.countInterested(game);
         if (interested >= game.seatsNeeded()) {
             game.setStatus(OpenGameStatus.FULL);
-            expoPushService.notifyUser(
-                    game.getOrganizer().getId(),
-                    "Time completo",
-                    interested + " atletas interessados — confirme o jogo",
-                    expoPushService.gameData(game.getId())
-            );
+            if (notifyOrganizer) {
+                expoPushService.notifyUser(
+                        game.getOrganizer().getId(),
+                        "Time completo",
+                        interested + " atletas interessados — confirme o jogo",
+                        expoPushService.gameData(game.getId())
+                );
+            }
         }
     }
 
@@ -340,7 +454,28 @@ public class OpenGameService {
                 .orElseThrow(() -> new NotFoundException("Game not found"));
     }
 
+    private String when(OpenGame game) {
+        return DAY_AND_TIME.format(game.getStartsAt().atZone(clock.getZone()));
+    }
+
+    /** Nome ou lugar digitado, em uma linha e curto, para o push de quem já está no jogo. */
+    private static String forPush(String text) {
+        String line = text.replaceAll("[\\p{C}\\p{Z}\\s]+", " ").trim();
+        if (line.codePointCount(0, line.length()) <= MAX_TEXT_IN_PUSH) {
+            return line;
+        }
+        return line.substring(0, line.offsetByCodePoints(0, MAX_TEXT_IN_PUSH - 1)).trim() + "…";
+    }
+
     private OpenGameResponse toResponse(OpenGame game) {
         return OpenGameResponse.from(game, gameInterestRepository.findByGame(game));
+    }
+
+    private List<OpenGameResponse> toResponses(List<OpenGame> games) {
+        Map<Long, List<GameInterest>> interests = gameInterestRepository.findByGames(games).stream()
+                .collect(Collectors.groupingBy(i -> i.getGame().getId()));
+        return games.stream()
+                .map(game -> OpenGameResponse.from(game, interests.getOrDefault(game.getId(), List.of())))
+                .toList();
     }
 }

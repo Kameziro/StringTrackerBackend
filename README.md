@@ -227,13 +227,14 @@ Usado no onboarding antes do login.
 | `POST` | `/api/me/profile/avatar` | `multipart` campo `file` (JPEG/PNG/WebP, máx. ~5 MB) |
 | `GET` | `/api/me/availability` | Slots semanais |
 | `PUT` | `/api/me/availability` | `{ slots: [{ dayOfWeek (1–7), startTime, endTime, clubId? }] }` |
-| `POST` | `/api/me/device-token` | `{ expoPushToken, platform }` → `204` |
+| `POST` | `/api/me/device-token` | `{ expoPushToken, platform (ios\|android\|web) }` → `204`. Só tokens do Expo; ficam os 10 aparelhos mais recentes |
+| `DELETE` | `/api/me/device-token` | `{ expoPushToken }` → `204`. Chamar antes do logout, para o aparelho parar de receber os avisos |
 
 ### Clubes e jogadores
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/clubs` | Clubes ativos (seed: Maranhão, Met Pad, Smart Pad, Inner Pad) |
+| `GET` | `/api/clubs` | Clubes ativos por nome (seed: Maranhão, Met Pad, Smart Pad, Inner Pad). `page` e `size` opcionais (padrão e máximo 200) |
 | `GET` | `/api/players?availableToday=true` | Mesma categoria e cidade do usuário autenticado. Sem `availableToday=true` devolve lista vazia. Exige perfil com categoria e cidade. |
 
 ### Grupos
@@ -242,10 +243,11 @@ Papéis: `ADMIN` (criador), `MODERATOR`, `MEMBER`.
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/groups` | Todos, com `joined` e `memberCount` |
+| `GET` | `/api/groups` | Todos por nome, com `joined` e `memberCount`. `page` e `size` opcionais (padrão e máximo 100) |
 | `GET` | `/api/groups?mine=true` | Só os que o usuário participa |
 | `GET` | `/api/groups/{id}` | Detalhe + membros (`myRole`, `members[].role`) |
-| `POST` | `/api/groups` | `{ name }` — cria e entra como admin |
+| `POST` | `/api/groups` | `{ name }` — cria e entra como admin. Até 10 grupos por usuário |
+| `DELETE` | `/api/groups/{id}` | Só admin → `204`. Todos saem e as imagens são apagadas; os jogos já publicados continuam |
 | `POST` | `/api/groups/{id}/join` | |
 | `POST` | `/api/groups/{id}/leave` | Não pode sair se for o único admin |
 | `POST` | `/api/groups/{id}/avatar` | Multipart `file` (admin/mod) |
@@ -255,17 +257,18 @@ Papéis: `ADMIN` (criador), `MODERATOR`, `MEMBER`.
 ### Jogos abertos
 
 Status: `OPEN`, `FULL`, `CONFIRMED`, `CANCELLED`.  
-Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
+Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`, `REMOVED` (retirado pelo organizador). Só quem ocupa vaga aparece em `interests`.
 
 | Método | Rota | Notas |
 |--------|------|-------|
-| `GET` | `/api/games` | Abertos visíveis: mesma categoria sem grupo **ou** jogos dos grupos do usuário |
-| `GET` | `/api/games?mine=true` | Jogos que o usuário organizou ou nos quais demonstrou interesse |
+| `GET` | `/api/games` | Abertos visíveis: mesma categoria e cidade sem grupo **ou** jogos dos grupos do usuário. `page` e `size` opcionais (padrão e máximo 100) |
+| `GET` | `/api/games?mine=true` | Jogos que o usuário organizou ou nos quais está, do mais novo para o mais antigo. Mesma paginação |
 | `POST` | `/api/games` | Ver payload abaixo |
-| `GET` | `/api/games/{id}` | |
-| `POST` | `/api/games/{id}/interest` | Mesma categoria/cidade; se o jogo for de grupo, precisa ser membro |
+| `GET` | `/api/games/{id}` | Organizador, quem está no jogo e, até ele terminar, a mesma categoria e cidade (ou o grupo). Senão, `404` |
+| `POST` | `/api/games/{id}/interest` | Mesma categoria/cidade; se o jogo for de grupo, precisa ser membro. Até 10 jogos futuros por jogador |
 | `POST` | `/api/games/{id}/decline` | |
 | `POST` | `/api/games/{id}/confirm` | Só o organizador |
+| `DELETE` | `/api/games/{id}/players/{userId}` | Só o organizador, antes do horário: retira o jogador, que não volta a este jogo |
 
 `POST /api/games`:
 
@@ -280,7 +283,9 @@ Interesse: `INTERESTED`, `DECLINED`, `CONFIRMED`.
 }
 ```
 
-- `place` — nome livre (clube/quadra). O clube é criado sob demanda se ainda não existir.
+- `place` — nome livre (clube/quadra), devolvido em `clubName`. `clubId` só vem preenchido quando o texto é o nome de um clube cadastrado pela plataforma.
+- `startsAt` — no futuro, com até 180 dias de antecedência. O jogo dura no máximo 24 horas.
+- Limites por organizador (`422`): 5 jogos abertos ao mesmo tempo e 10 publicados em 24 horas, contando os cancelados.
 - `capacity` — opcional, 2–8 (padrão 4).
 - `groupId` omitido/null → notifica jogadores da mesma categoria (push Expo).
 - `groupId` preenchido → notifica só membros; o organizador precisa ser membro do grupo.
@@ -324,6 +329,7 @@ Migrações em `src/main/resources/db/migration/`. Rodam no start (`quarkus.flyw
 | V3 | Padel Match: categoria, clubes, jogos, disponibilidade, device tokens |
 | V4 | Remove rackets/sessões (produto só matching) |
 | V5–V10 | Grupos, estados/cidades + seed, avatar de usuário, avatar/banner de grupo, papéis |
+| V22–V23 | Lugar digitado no próprio jogo (os clubes criados só por texto são desativados) e contagens por jogador |
 
 Seed de clubes (V3) e estados/cidades (V7) entra na primeira subida.
 
